@@ -1,6 +1,6 @@
 //! The privacy policy (`/privacy`) and the legal notice (`/legal`, in English), filled in from the
 //! operator settings (`OPERATOR_NAME`, `OPERATOR_CONTACT`, `OPERATOR_ADDRESS`, optional
-//! `OPERATOR_PHONE`). The `/impressum` page itself is inserted by a proxy plugin.
+//! `OPERATOR_PHONE`). The Impressum itself (arne.my/imprint) is injected by an overlay.
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -125,7 +125,7 @@ pub fn legal() -> String {
     format!(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Impressum - LiveReplay</title><link rel="icon" type="image/png" href="/favicon.png">
+<title>Legal notice - LiveReplay</title><link rel="icon" type="image/png" href="/favicon.png">
 <style>
 body {{ margin: 0; background: #1b1c1e; color: #ddd; font: 15px/1.55 system-ui, sans-serif; }}
 main {{ max-width: 760px; margin: 0 auto; padding: 24px 16px 60px; }}
@@ -133,7 +133,7 @@ h1 {{ font-size: 26px; }} h2 {{ font-size: 18px; margin-top: 28px; color: #fff; 
 a {{ color: #8fd14f; }}
 </style></head><body><main>
 <p><a href="/">&larr; LiveReplay</a></p>
-<h1>Impressum</h1>
+<h1>Legal notice</h1>
 <p style="color:#999">Information according to &sect; 5 DDG</p>
 
 <h2>Operator</h2>
