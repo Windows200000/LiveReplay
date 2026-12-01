@@ -985,6 +985,7 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
         (Method::Get, ["admin.js"]) => Reply { status: 200, body: Body::Bytes(admin::SCRIPT.as_bytes().into()), ctype: "text/javascript", headers: vec![("Cache-Control".into(), "no-store".into())], compress: true },
         (Method::Post, ["api", "battles"]) => new_battle(app, rq, v),
         (Method::Get, ["privacy"]) => Reply::html(privacy::page()),
+        (Method::Get, ["legal"]) => Reply::html(privacy::legal()),
         (Method::Get, ["api", "info"]) => Reply::json(&ServerInfo { contact: contact() }),
         (Method::Delete, ["api", "battles", id]) => {
             let owner = match uploader(app, rq) {
