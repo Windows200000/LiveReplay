@@ -390,6 +390,7 @@ impl Worker {
             // Archive the game's cached battle results before it deletes them (once a minute).
             if self.last_archive.elapsed() > Duration::from_secs(60) {
                 self.last_archive = Instant::now();
+                self.resync_if_due();
                 if crate::replay::cached_results::archive_new() > 0 && !self.cfg.replays_dir.is_empty() {
                     // A complete replay of a battle whose results were just archived teaches the layout.
                     crate::replay::cached_results::learn_from_folder(std::path::Path::new(&self.cfg.replays_dir));
@@ -777,6 +778,34 @@ impl Worker {
         Ok(())
     }
 
+    /// Every few hours (and soon after start): battles on the server without results whose
+    /// replay with results is here (a live upload whose finished replay never followed: app
+    /// closed, upload failed, next battle started first) are uploaded again with the replay.
+    fn resync_if_due(&mut self) {
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        {
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_some_and(|t| t.elapsed() < RESYNC_EVERY) || self.current.is_some() || self.cfg.upload_key.is_empty() || !self.cfg.upload_consent {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        let Ok(mine) = my_battles(&self.cfg.upload_key) else { return };
+        let local = super::library::cached();
+        let todo = resync_matches(&mine, &local);
+        if todo.is_empty() {
+            return;
+        }
+        let n = todo.len();
+        let mut ok = 0;
+        for p in todo {
+            if self.upload_replay(&p, None).is_ok() {
+                ok += 1;
+            }
+        }
+        self.say(format!("Added the results of {ok} of {n} battles on the server that had none"));
+    }
+
     /// Battles uploaded without results: once the game has them (it writes them a while after
     /// the battle, also when it was left early), send the battle again with them.
     fn retry_pending(&mut self) {
@@ -797,6 +826,42 @@ impl Worker {
             let _ = post_bytes(&self.cfg.upload_key, &format!("/api/battles/{id}/frames?finish=1"), &[]);
         }
     }
+}
+
+/// How often battles without results on the server are compared with the replays here.
+const RESYNC_EVERY: Duration = Duration::from_secs(6 * 3600);
+
+/// A game date ("dd.mm.yyyy hh:mm:ss") in seconds, for comparing two dates.
+fn date_secs(d: &str) -> Option<i64> {
+    let n: Vec<i64> = d.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(|s| s.parse().ok()).collect::<Option<_>>()?;
+    let [day, m, y, h, mi, s] = n[..] else { return None };
+    if !(1..=12).contains(&m) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146_097 + doe - 719_468) * 86400 + h * 3600 + mi * 60 + s)
+}
+
+/// Replays here (with results) of battles that are on the server without results: same player,
+/// map and tank, started within 3 minutes of each other (a live upload dates the battle by its
+/// start, the replay by when the game wrote its header).
+fn resync_matches(mine: &[BattleInfo], local: &[super::library::ReplayEntry]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for b in mine.iter().filter(|b| !b.live && b.damage <= 0) {
+        let Some(t) = date_secs(&b.date) else { continue };
+        let found = local.iter().filter(|e| e.damage >= 0 && e.player_name.eq_ignore_ascii_case(&b.player) && e.map == b.map_display && e.tank == b.tank).find(|e| date_secs(&e.date).is_some_and(|u| (u - t).abs() <= 180));
+        if let Some(e) = found {
+            let p = PathBuf::from(&e.path);
+            if p.exists() && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
 }
 
 fn file_name(p: &Path) -> String {
@@ -850,5 +915,27 @@ mod tests {
         delete_battle(&a, &info.id).unwrap();
         assert!(my_battles(&a).unwrap().is_empty());
         assert!(server_contact().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod resync_tests {
+    use super::*;
+
+    #[test]
+    fn matches_live_upload_to_replay() {
+        let b = |date: &str, dmg: i64| BattleInfo { player: "Me".into(), map_display: "Ensk".into(), tank: "Maus".into(), date: date.into(), damage: dmg, ..Default::default() };
+        let e = |date: &str, dmg: i64, path: &str| super::super::library::ReplayEntry { player_name: "me".into(), map: "Ensk".into(), tank: "Maus".into(), date: date.into(), damage: dmg, path: path.into(), ..Default::default() };
+        let dir = std::env::temp_dir();
+        let f = dir.join("resync_test.wotreplay");
+        std::fs::write(&f, b"x").unwrap();
+        let fp = f.to_string_lossy().into_owned();
+        let server = vec![b("23.11.2026 21:45:59", 0), b("23.11.2026 22:00:00", 1500)];
+        // Within 3 minutes and with results: matched; the one with results on the server is not looked at.
+        assert_eq!(resync_matches(&server, &[e("23.11.2026 21:46:40", 900, &fp)]), vec![f.clone()]);
+        // Too far apart, or no results here either: nothing.
+        assert!(resync_matches(&server, &[e("23.11.2026 21:55:00", 900, &fp)]).is_empty());
+        assert!(resync_matches(&server, &[e("23.11.2026 21:46:40", -1, &fp)]).is_empty());
+        let _ = std::fs::remove_file(f);
     }
 }

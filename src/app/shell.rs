@@ -494,7 +494,65 @@ impl App {
                 ui.add_enabled(draft.update_notify, egui::Checkbox::new(&mut draft.auto_update, "Install new versions automatically"))
                     .on_hover_text("Downloaded from the LiveReplay releases on GitHub and used from the next start");
             }
-            ui.label(RichText::new(format!("LiveReplay {}", env!("CARGO_PKG_VERSION"))).small().color(Color32::from_gray(150)));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("LiveReplay {}", env!("CARGO_PKG_VERSION"))).small().color(Color32::from_gray(150)));
+                let state = self.updater.state();
+                let busy = matches!(state, update::State::Checking | update::State::Downloading(_));
+                if ui.add_enabled(!busy, egui::Button::new("Check for updates")).clicked() {
+                    self.update_dismissed = None;
+                    self.updater.check_now();
+                }
+                match &state {
+                    update::State::Checking => {
+                        ui.spinner();
+                    }
+                    update::State::UpToDate => {
+                        ui.label(RichText::new("This is the newest version").color(Color32::from_rgb(140, 220, 140)));
+                    }
+                    update::State::Available(v, page) => {
+                        if Updater::can_install() {
+                            if ui.button(format!("Update to {v} and restart")).on_hover_text(UPDATE_HINT).clicked() {
+                                self.updater.update_and_restart();
+                            }
+                        } else {
+                            ui.hyperlink_to(format!("Download {v}"), page);
+                        }
+                    }
+                    update::State::Downloading(v) => {
+                        ui.spinner();
+                        ui.label(format!("Downloading {v}..."));
+                    }
+                    update::State::Ready(v) => {
+                        if ui.button(format!("Restart into {v}")).clicked() {
+                            update::restart(false);
+                        }
+                    }
+                    update::State::Failed(msg) => {
+                        ui.label(RichText::new(msg).color(Color32::from_rgb(255, 120, 110)));
+                    }
+                    update::State::Idle => {}
+                }
+                if busy {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                }
+            });
+            ui.add_space(10.0);
+            egui::CollapsingHeader::new("Where LiveReplay keeps its files").id_salt("file_locations").show(ui, |ui| {
+                for (what, path) in crate::dirs::locations() {
+                    ui.horizontal_wrapped(|ui| {
+                        let exists = path.exists();
+                        if ui.add_enabled(exists, egui::Button::new("Open").small()).on_hover_text("Show in the file manager").clicked() {
+                            crate::dirs::reveal(&path);
+                        }
+                        ui.label(RichText::new(what).color(Color32::from_gray(170)));
+                        ui.label(RichText::new(path.display().to_string()).monospace().small());
+                        if !exists {
+                            ui.label(RichText::new("(not created yet)").small().color(Color32::from_gray(130)));
+                        }
+                    });
+                }
+                ui.label(RichText::new("Replays are read from the game's replays folder above; nothing is written there.").small().color(Color32::from_gray(150)));
+            });
             ui.add_space(10.0);
             ui.label(RichText::new("Server (wot.arne.my)").strong());
             if ui.checkbox(&mut draft.upload_live, "Upload the battles I play").changed() && draft.upload_live && !draft.upload_consent {
@@ -772,11 +830,19 @@ impl App {
     }
 }
 
+/// What "Update and restart" does.
+const UPDATE_HINT: &str = "Downloads the new version from the LiveReplay releases on GitHub, checks it and restarts \
+LiveReplay with it (a battle being uploaded live continues after the restart)";
+
 impl App {
     /// Update notice above everything (list and viewer); the tray tooltip says it too.
     fn update_notice(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
         let state = self.updater.state();
+        // "Update and restart" pressed and the new version is in place.
+        if matches!(state, update::State::Ready(_)) && self.updater.restart_when_ready.load(std::sync::atomic::Ordering::Relaxed) {
+            update::restart(desktop::hidden());
+        }
         if self.tray_state.as_ref() != Some(&state) {
             desktop::set_tooltip(&match &state {
                 update::State::Available(v, _) => format!("LiveReplay: version {v} is available"),
@@ -785,7 +851,7 @@ impl App {
             });
             self.tray_state = Some(state.clone());
         }
-        if state == update::State::Idle || self.update_dismissed.as_ref() == Some(&state) {
+        if matches!(state, update::State::Idle | update::State::Checking | update::State::UpToDate) || self.update_dismissed.as_ref() == Some(&state) {
             return;
         }
         let blue = Color32::from_rgb(90, 160, 255);
@@ -794,8 +860,8 @@ impl App {
                 match &state {
                     update::State::Available(v, page) => {
                         ui.label(RichText::new(format!("LiveReplay {v} is available.")).color(blue).strong());
-                        if Updater::can_install() && ui.button("Install").clicked() {
-                            self.updater.install_in_background();
+                        if Updater::can_install() && ui.button("Update and restart").on_hover_text(UPDATE_HINT).clicked() {
+                            self.updater.update_and_restart();
                         }
                         ui.hyperlink_to("What is new", page);
                     }
@@ -803,6 +869,7 @@ impl App {
                         ui.spinner();
                         ui.label(format!("Downloading LiveReplay {v}..."));
                     }
+                    update::State::Checking | update::State::UpToDate => {}
                     update::State::Ready(v) => {
                         ui.label(RichText::new(format!("LiveReplay {v} is installed.")).color(blue).strong());
                         if ui.button("Restart now").clicked() {

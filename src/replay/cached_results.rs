@@ -382,7 +382,30 @@ pub fn report(replays: Option<&Path>) -> String {
             } else {
                 early += 1;
                 let ids: Vec<i32> = f.start_info().get("vehicles").and_then(|v| v.as_object()).map(|v| v.keys().filter_map(|k| k.parse().ok()).collect()).unwrap_or_default();
-                matched += usize::from(results_for(&ids).is_some());
+                let ok = results_for(&ids).is_some();
+                matched += usize::from(ok);
+                if !ok {
+                    // Why not: the archived file sharing the most vehicle ids, and whether its layout is known.
+                    let l = load_learned();
+                    let best = archived
+                        .iter()
+                        .filter_map(|x| read_dat(&x.path()).map(|d| (x.file_name(), d)))
+                        .map(|(n, d)| {
+                            let shared = d.vehicles.iter().filter(|(v, _)| ids.contains(&(*v as i32))).count();
+                            let known = d.vehicles.first().map(|(_, vl)| l.fields.contains_key(&format!("vehicles:{}", checksum(vl)))).unwrap_or(false);
+                            (shared, n, d.vehicles.len(), known, d.vehicles.first().map(|(_, vl)| checksum(vl)).unwrap_or_default())
+                        })
+                        .max_by_key(|b| b.0);
+                    let name = e.file_name();
+                    match best {
+                        Some((s, n, total, known, sum)) if s > 0 => {
+                            let _ = writeln!(o, "  no results: {} ({} tanks): best archived {} shares {s} of {total} tanks, layout vehicles:{sum} {}", name.to_string_lossy(), ids.len(), n.to_string_lossy(), if known { "known" } else { "NOT learned" });
+                        }
+                        _ => {
+                            let _ = writeln!(o, "  no results: {} ({} tanks): no archived results of this battle", name.to_string_lossy(), ids.len());
+                        }
+                    }
+                }
             }
         }
         let _ = writeln!(o, "Replays: {full} with results ({paired} of them with an archived .dat of the same battle), {early} without ({matched} matched to cached results)");

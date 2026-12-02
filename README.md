@@ -156,7 +156,9 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   (the layouts are only learned by pairing an archived .dat with a replay *of the same battle that has results*; a .dat
   the game deleted before the app first archived it, or no such pair at all, leaves nothing to decode) but not
   confirmed on the user's machine. `livereplay --results-info` (new) prints what is found / archived / learned /
-  matched. Needs its output from the user's PC. Possible fix after that: ship a seed table of field names.
+  matched, and for each replay without results why. Run on the user's PC: 514 replays with results, 17 without, and
+  for all 17 the game's results file is gone (deleted before the app archived it): those cannot be recovered. The
+  real gap was R11 (results never uploaded).
 - R3 (user): nobody may claim someone else's player name and delete their battles. Status: implemented, waiting for
   the operator's Wargaming application id: optional Wargaming login (`server/src/wg.rs`). Settings > Server > "Sign in with
   Wargaming" opens Wargaming's own login page; the server checks the returned token with Wargaming (account's private
@@ -171,6 +173,13 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   sign-ins put in place: own and teammate visible, enemy, other realm and no sign-in refused, sign-out works. The
   privacy policy says what is stored (name, realm, account id, token hash, 30 days), where the token lives (local
   storage, no cookie), the legal basis (consent) and who sees live battles now.
+- R11 (user): live uploads whose finished replay never reached the server (no results on the website although the
+  app has them): every 6 hours and soon after start the app compares its battles on the server without results with
+  the replays here (same player, map and tank, started within 3 minutes) and uploads those replays again; the server
+  merges them into the same entry. Status: done in code (unit test), runs in the user's app from this build.
+- R12 (user): "Check for updates" button in Settings (says "newest version", or offers "Update to X and restart");
+  the update notice's button is now "Update and restart" too (download, check, restart into it). Automatic installs
+  still only restart by themselves while the app is in the tray and nothing is uploading. Status: done in code.
 - R9 (research for R2/R8): decode the game's cached results without learning, from the game's own scripts. Found
   (tomato.gg mod research): `res/scripts/common/battle_results/*` in `scripts.pkg` define the field lists
   (name, type, default, packer, aggFunc, entry type) per game mode, and every packed list starts with a CRC32 of that

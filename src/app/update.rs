@@ -23,6 +23,10 @@ const EVERY: Duration = Duration::from_secs(6 * 3600);
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     Idle,
+    /// "Check for updates" pressed: asking GitHub.
+    Checking,
+    /// Asked on request: this is the newest version.
+    UpToDate,
     /// A newer release (version, release page); not installed.
     Available(String, String),
     Downloading(String),
@@ -40,6 +44,8 @@ pub struct Updater {
     auto: Arc<AtomicBool>,
     /// Wakes the checker (settings changed).
     poke: mpsc::Sender<()>,
+    /// "Update and restart": restart as soon as the new version is in place.
+    pub restart_when_ready: Arc<AtomicBool>,
 }
 
 /// "Nothing is going on" (no battle, no upload): a new version may restart the app then.
@@ -230,6 +236,7 @@ impl Updater {
             notify: Arc::new(AtomicBool::new(notify)),
             auto: Arc::new(AtomicBool::new(auto)),
             poke,
+            restart_when_ready: Arc::new(AtomicBool::new(false)),
         };
         let u2 = u.clone();
         std::thread::spawn(move || loop {
@@ -270,7 +277,7 @@ impl Updater {
     }
 
     fn check(&self, auto: bool) {
-        if matches!(self.state(), State::Ready(_) | State::Downloading(_)) {
+        if matches!(self.state(), State::Ready(_) | State::Downloading(_) | State::Checking) {
             return;
         }
         match latest() {
@@ -288,7 +295,31 @@ impl Updater {
         }
     }
 
-    /// Install the release found, in the background (the "Install" button).
+    /// "Check for updates": ask GitHub now and say the answer (also "up to date" and errors).
+    /// Never installs by itself: the user then chooses "Update and restart".
+    pub fn check_now(&self) {
+        if matches!(self.state(), State::Checking | State::Downloading(_) | State::Ready(_)) {
+            return;
+        }
+        self.set(State::Checking);
+        let u = self.clone();
+        std::thread::spawn(move || match latest() {
+            Ok(Some(r)) => {
+                *u.install.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.clone());
+                u.set(State::Available(r.version, r.page));
+            }
+            Ok(None) => u.set(State::UpToDate),
+            Err(e) => u.set(State::Failed(format!("Could not check for updates: {e}"))),
+        });
+    }
+
+    /// "Update and restart": download and install the release found, then restart into it.
+    pub fn update_and_restart(&self) {
+        self.restart_when_ready.store(true, Ordering::Relaxed);
+        self.install_in_background();
+    }
+
+    /// Install the release found, in the background.
     pub fn install_in_background(&self) {
         let u = self.clone();
         std::thread::spawn(move || u.install_now());
@@ -300,7 +331,10 @@ impl Updater {
         self.set(State::Downloading(r.version.clone()));
         match install(&r) {
             Ok(()) => self.set(State::Ready(r.version)),
-            Err(e) => self.set(State::Failed(format!("Update to {} failed: {e}", r.version))),
+            Err(e) => {
+                self.restart_when_ready.store(false, Ordering::Relaxed);
+                self.set(State::Failed(format!("Update to {} failed: {e}", r.version)));
+            }
         }
     }
 
