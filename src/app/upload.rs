@@ -373,7 +373,10 @@ impl Worker {
             // Archive the game's cached battle results before it deletes them (once a minute).
             if self.last_archive.elapsed() > Duration::from_secs(60) {
                 self.last_archive = Instant::now();
-                crate::replay::cached_results::archive_new();
+                if crate::replay::cached_results::archive_new() > 0 && !self.cfg.replays_dir.is_empty() {
+                    // A complete replay of a battle whose results were just archived teaches the layout.
+                    crate::replay::cached_results::learn_from_folder(std::path::Path::new(&self.cfg.replays_dir));
+                }
                 self.retry_pending();
             }
             if self.live.load(Ordering::Relaxed) {

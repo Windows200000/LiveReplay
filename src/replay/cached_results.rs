@@ -290,7 +290,7 @@ pub fn learn(results: &[Value]) {
     save_learned(&l);
 }
 
-fn to_json(p: &Py) -> Value {
+pub(crate) fn to_json(p: &Py) -> Value {
     match p {
         Py::None | Py::Opaque | Py::Bytes(_) => Value::Null,
         Py::Bool(b) => Value::Bool(*b),

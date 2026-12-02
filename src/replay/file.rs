@@ -18,6 +18,20 @@ pub struct ReplayFile {
     raw: Option<Vec<u8>>,
 }
 
+/// A results block the game wrote as a Python pickle (a replay left early, rewritten when the
+/// battle-result screen was opened): as JSON, in the list form of a normal results block.
+fn pickled_results(data: &[u8]) -> Option<serde_json::Value> {
+    if !data.starts_with(b"(d") && !data.starts_with(&[0x80]) {
+        return None;
+    }
+    let v = super::cached_results::to_json(&super::pickle::loads(data)?);
+    match v {
+        serde_json::Value::Object(_) => Some(serde_json::Value::Array(vec![v])),
+        serde_json::Value::Array(_) => Some(v),
+        _ => None,
+    }
+}
+
 impl ReplayFile {
     pub fn open(path: &std::path::Path) -> anyhow::Result<Self> {
         Self::from_bytes(std::fs::read(path)?)
@@ -40,7 +54,7 @@ impl ReplayFile {
         for _ in 0..count {
             let len = rd(p)?;
             let data = bytes.get(p + 4..p + 4 + len).ok_or_else(|| anyhow::anyhow!("truncated replay block"))?;
-            blocks.push(serde_json::from_slice(data).unwrap_or(serde_json::Value::Null));
+            blocks.push(serde_json::from_slice(data).ok().or_else(|| pickled_results(data)).unwrap_or(serde_json::Value::Null));
             p += 4 + len;
         }
         // 8 bytes (two u32 sizes) precede the encrypted data.
