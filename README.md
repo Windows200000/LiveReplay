@@ -154,6 +154,8 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   mobile browsers hide their address bar, and back up to show it again; in portrait, rearrange for a bigger viewer with
   the team lists below; on lower resolutions the start page uses only half the window for the battle list: put things
   next to each other to fill the empty space. Status: open (not started).
+- R24 (user, for the future): bushes and trees in the 3D view (from the game files, like the buildings), with a
+  display setting to turn them on and off. Status: open (not started).
 
 ### Done
 - R21 (user): release 1.2 after a security check of everything since the first Reddit post; all GitHub builds must
