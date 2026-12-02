@@ -219,6 +219,9 @@ struct Filters {
     /// Calendar month being shown and a drag in progress.
     cal_month: Option<(i32, u32)>,
     cal_drag: Option<Day>,
+    /// While dragging a date range: the month arrow the pointer rests on (-1 / 1) and since when;
+    /// resting there turns the month, so a range can span several months.
+    cal_edge: Option<(i32, f64)>,
     search: [String; NCOLS],
     /// Filter menu that was just opened: its search field takes the keyboard.
     focus_search: Option<usize>,
@@ -531,7 +534,9 @@ impl Table {
                     resp.context_menu(|ui| {
                         *selected = Some(idx);
                         let value = cell(info, col);
-                        let short: String = value.chars().take(32).collect();
+                        // The date column filters by day: the menu shows just the day.
+                        let shown = if col == DATE { value.split(' ').next().unwrap_or(&value).to_string() } else { value.clone() };
+                        let short: String = shown.chars().take(32).collect();
                         let name = self.label(col);
                         if ui.button(format!("Filter by {name} = {short}")).clicked() {
                             self.filter_by_value(col, value.clone());
@@ -666,26 +671,58 @@ impl Table {
         let latest = days.iter().next_back().copied().unwrap_or((2026, 1, 1));
         let f = &mut self.f;
         let (mut y, mut m) = f.cal_month.unwrap_or((latest.0, latest.1));
-        ui.horizontal(|ui| {
-            if ui.small_button("<").clicked() {
-                if m == 1 {
-                    m = 12;
-                    y -= 1;
+        let step = |y: &mut i32, m: &mut u32, dir: i32| {
+            if dir < 0 {
+                if *m == 1 {
+                    *m = 12;
+                    *y -= 1;
                 } else {
-                    m -= 1;
+                    *m -= 1;
                 }
+            } else if *m == 12 {
+                *m = 1;
+                *y += 1;
+            } else {
+                *m += 1;
+            }
+        };
+        let now = ui.input(|i| i.time);
+        let dragging = f.cal_drag.is_some() && ui.input(|i| i.pointer.primary_down());
+        let mut over_arrow = None;
+        ui.horizontal(|ui| {
+            let prev = ui.small_button("<").on_hover_text("Previous month (while dragging a range: rest here to go back)");
+            if prev.clicked() {
+                step(&mut y, &mut m, -1);
+            }
+            if dragging && ui.rect_contains_pointer(prev.rect.expand(4.0)) {
+                over_arrow = Some(-1);
             }
             const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-            ui.label(RichText::new(format!("{} {y}", MONTHS[(m - 1) as usize])).strong());
-            if ui.small_button(">").clicked() {
-                if m == 12 {
-                    m = 1;
-                    y += 1;
-                } else {
-                    m += 1;
-                }
+            ui.add_sized([120.0, 18.0], egui::Label::new(RichText::new(format!("{} {y}", MONTHS[(m - 1) as usize])).strong()));
+            let next = ui.small_button(">").on_hover_text("Next month (while dragging a range: rest here to go on)");
+            if next.clicked() {
+                step(&mut y, &mut m, 1);
+            }
+            if dragging && ui.rect_contains_pointer(next.rect.expand(4.0)) {
+                over_arrow = Some(1);
             }
         });
+        // Dragging a range onto an arrow and resting there turns the month (again every 0.6 s), so the
+        // range can go on in the next or previous month; the start day is kept.
+        match (over_arrow, f.cal_edge) {
+            (Some(d), Some((e, since))) if d == e => {
+                if now - since > 0.6 {
+                    step(&mut y, &mut m, d);
+                    f.cal_edge = Some((d, now));
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            (Some(d), _) => {
+                f.cal_edge = Some((d, now));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            (None, _) => f.cal_edge = None,
+        }
         f.cal_month = Some((y, m));
         let cell_sz = 30.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(cell_sz * 7.0, cell_sz * 7.0), Sense::hover());
@@ -701,7 +738,12 @@ impl Table {
             let r = Rect::from_min_size(Pos2::new(rect.left() + (slot % 7) as f32 * cell_sz, rect.top() + (1 + slot / 7) as f32 * cell_sz), Vec2::splat(cell_sz)).shrink(2.0);
             let day = (y, m, d);
             let resp = ui.interact(r, ui.scope_id().with(("day", y, m, d)), Sense::click_and_drag());
-            if resp.drag_started() || (resp.is_pointer_button_down_on() && f.cal_drag.is_none()) {
+            let shift = ui.input(|i| i.modifiers.shift);
+            if resp.clicked() && shift {
+                // Shift-click: from the range's start (any month) to this day.
+                let start = f.dates.map(|(a, _)| a).unwrap_or(day);
+                f.dates = Some((start.min(day), start.max(day)));
+            } else if resp.drag_started() || (resp.is_pointer_button_down_on() && f.cal_drag.is_none() && !shift) {
                 f.cal_drag = Some(day);
                 f.dates = Some((day, day));
             }
@@ -732,7 +774,7 @@ impl Table {
         if let Some((a, b)) = f.dates {
             ui.label(RichText::new(if a == b { format!("{:02}.{:02}.{}", a.2, a.1, a.0) } else { format!("{:02}.{:02}.{} – {:02}.{:02}.{}", a.2, a.1, a.0, b.2, b.1, b.0) }).color(theme::MUTED));
         }
-        ui.label(RichText::new("Click a day, or drag across days for a range").size(11.0).color(theme::MUTED));
+        ui.label(RichText::new("Click a day, or drag across days for a range. Longer ranges: drag onto < or > and rest there to change the month, or Shift-click the last day.").size(11.0).color(theme::MUTED));
     }
 }
 
