@@ -273,13 +273,13 @@ pub fn scan(dir: PathBuf, game_dir: String) -> mpsc::Receiver<ScanEvent> {
     std::thread::spawn(move || {
         let game = crate::gamedata::find_game_dir(&game_dir).map(GameData::new);
         // Keep the game's cached battle results (it deletes old ones) and learn their layout.
-        let new_results = crate::replay::cached_results::archive_new();
+        crate::replay::cached_results::archive_new();
         crate::replay::cached_results::learn_from_folder(&dir);
         let mut old = load_index();
-        if new_results > 0 {
-            // Replays left early may now have results: read those again.
-            old.files.retain(|_, (_, _, e)| e.damage >= 0);
-        }
+        // Replays without results (left early, interrupted) are read again on every scan: the game may
+        // have written the results into the replay since (size and date then change too), or the
+        // cached results may have arrived or become decodable.
+        old.files.retain(|_, (_, _, e)| e.damage >= 0);
         let mut files: Vec<(String, PathBuf, u64, u64)> = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()

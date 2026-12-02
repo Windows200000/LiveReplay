@@ -157,6 +157,14 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   the app.
 - R6 (user): web search must work in the session (needed for researching how other parsers handle unfinished
   replays). Done: the user opened the network; search and downloads work.
+- R7 (user): replays without results must be re-read when results appear (the game rewrites a replay once the
+  battle-result screen was opened). Status: done: every scan re-reads replays without results (a rewritten file also
+  has a new size/date); the manual rescan does the same.
+- R8 (user): "none of my replays have the data from the real .dat": find out why. Status: found the likely cause
+  (the layouts are only learned by pairing an archived .dat with a replay *of the same battle that has results*; a .dat
+  the game deleted before the app first archived it, or no such pair at all, leaves nothing to decode) but not
+  confirmed on the user's machine. `livereplay --results-info` (new) prints what is found / archived / learned /
+  matched. Needs its output from the user's PC. Possible fix after that: ship a seed table of field names.
 - R3 (user): nobody may claim someone else's player name and delete their battles. Consider a Wargaming login (WG
   OpenID) or checking the game's own session. Status: analysing the current name-ownership model in `server/`.
 

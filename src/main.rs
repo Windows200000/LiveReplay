@@ -32,6 +32,11 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("--results-info") {
+        let dir = args.get(1).map(std::path::PathBuf::from).or_else(|| Some(std::path::PathBuf::from(livereplay::app::config::Config::load().replays_dir)));
+        print!("{}", livereplay::replay::cached_results::report(dir.as_deref()));
+        return Ok(());
+    }
     let to_tray = args.iter().any(|a| a == "--tray");
     // A plain start while LiveReplay runs (perhaps in the tray) brings that one to the front.
     if args.iter().all(|a| a == "--tray") && !livereplay::app::desktop::first_instance() {

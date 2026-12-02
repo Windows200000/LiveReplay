@@ -356,3 +356,47 @@ pub fn results_for(vehicle_ids: &[i32]) -> Option<Value> {
     }
     None
 }
+
+/// Plain-text diagnosis of the results cache (`livereplay --results-info [replays folder]`): where the
+/// game keeps its results, what was archived, which layouts are known, and which replays of the folder
+/// could be matched. For "why does this replay have no results?".
+pub fn report(replays: Option<&Path>) -> String {
+    use std::fmt::Write;
+    let mut o = String::new();
+    let dirs = game_dirs();
+    let _ = writeln!(o, "Game results folders ({}):", dirs.len());
+    for d in &dirs {
+        let n = std::fs::read_dir(d).map(|r| r.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "dat")).count()).unwrap_or(0);
+        let _ = writeln!(o, "  {} : {n} .dat files", d.display());
+    }
+    if dirs.is_empty() {
+        let _ = writeln!(o, "  none found (APPDATA unset or no %APPDATA%\\Wargaming.net\\WorldOfTanks\\battle_results\\<account> folder)");
+    }
+    let archived = archive_dir().map(|d| std::fs::read_dir(d).map(|r| r.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "dat")).collect::<Vec<_>>()).unwrap_or_default()).unwrap_or_default();
+    let parsed = archived.iter().filter(|e| read_dat(&e.path()).is_some()).count();
+    let _ = writeln!(o, "Archive: {} .dat files, {parsed} readable", archived.len());
+    let l = load_learned();
+    let _ = writeln!(o, "Learned from {} battles; layouts:", l.used.len());
+    for (k, names) in &l.fields {
+        let _ = writeln!(o, "  {k}: {} of {} positions named", names.iter().filter(|n| n.is_some()).count(), names.len());
+    }
+    if l.fields.is_empty() {
+        let _ = writeln!(o, "  none: names are learned by pairing an archived .dat with a replay of the same battle that has results; without such a pair nothing can be decoded");
+    }
+    if let Some(dir) = replays {
+        let (mut full, mut early, mut matched, mut paired) = (0, 0, 0, 0);
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(f) = super::file::ReplayFile::open(&e.path()) else { continue };
+            if let Some(a) = f.results().and_then(|r| r.get(0)).and_then(|r| r.get("arenaUniqueID")).and_then(|a| a.as_i64()) {
+                full += 1;
+                paired += usize::from(archived.iter().any(|x| x.path().file_stem().and_then(|s| s.to_str()) == Some(&a.to_string())));
+            } else {
+                early += 1;
+                let ids: Vec<i32> = f.start_info().get("vehicles").and_then(|v| v.as_object()).map(|v| v.keys().filter_map(|k| k.parse().ok()).collect()).unwrap_or_default();
+                matched += usize::from(results_for(&ids).is_some());
+            }
+        }
+        let _ = writeln!(o, "Replays: {full} with results ({paired} of them with an archived .dat of the same battle), {early} without ({matched} matched to cached results)");
+    }
+    o
+}
