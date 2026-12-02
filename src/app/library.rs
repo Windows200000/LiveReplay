@@ -96,7 +96,7 @@ pub fn live_entry(path: &Path, b: &crate::replay::battle::Battle, game: &GameDat
         map: b.map_display.clone(),
         mode: mode_label(b.battle_type, &b.gameplay, Some(game)),
         date: local_date(started),
-        damage: 0,
+        damage: -1,
         server: b.server_realm.clone(),
         version: game.client_version(),
     }
@@ -182,7 +182,8 @@ pub fn summarize(path: &Path, game: Option<&GameData>) -> Option<ReplayEntry> {
         map: text("mapDisplayName"),
         mode: mode_label(info.get("battleType").and_then(|v| v.as_i64()).unwrap_or(0), &text("gameplayID"), game),
         date: text("dateTime"),
-        damage: damage.unwrap_or(0),
+        // -1 = unknown (no results block and none cached): shown as "-", never as 0.
+        damage: damage.unwrap_or(-1),
         server: text("serverName"),
         version: text("clientVersionFromXml"),
     })
@@ -194,7 +195,7 @@ struct Index {
     files: HashMap<String, (u64, u64, ReplayEntry)>,
 }
 
-const INDEX_VERSION: u32 = 2;
+const INDEX_VERSION: u32 = 3;
 
 fn index_path() -> Option<PathBuf> {
     crate::dirs::config_dir().map(|d| d.join(format!("library-v{INDEX_VERSION}.json")))
@@ -225,7 +226,7 @@ pub fn scan(dir: PathBuf, game_dir: String) -> mpsc::Receiver<ScanEvent> {
         let mut old = load_index();
         if new_results > 0 {
             // Replays left early may now have results: read those again.
-            old.files.retain(|_, (_, _, e)| e.damage > 0);
+            old.files.retain(|_, (_, _, e)| e.damage >= 0);
         }
         let mut files: Vec<(String, PathBuf, u64, u64)> = std::fs::read_dir(&dir)
             .into_iter()

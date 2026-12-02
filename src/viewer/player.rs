@@ -315,11 +315,22 @@ fn toggle_row(ui: &mut egui::Ui, title: &str, vs: &mut super::settings::ViewSett
             }
         });
         ui.add_space(8.0);
-        ui.spacing_mut().slider_width = 80.0;
-        ui.label(RichText::new("Markers").size(12.0));
-        changed |= ui.add(egui::Slider::new(&mut vs.marker_scale, 0.5..=2.0).show_value(false).trailing_fill(true)).changed();
-        ui.label(RichText::new("Brightness").size(12.0));
-        changed |= ui.add(egui::Slider::new(&mut vs.map_brightness, 0.4..=1.2).show_value(false).trailing_fill(true)).changed();
+        // Label + slider move to the next row together (never separated, never cut off); the slider
+        // gets narrower when even a whole row is too small.
+        let mut labelled_slider = |ui: &mut egui::Ui, name: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
+            let sp = ui.spacing().item_spacing.x;
+            let lw = ui.painter().layout_no_wrap(name.to_owned(), egui::FontId::proportional(12.0), Color32::WHITE).size().x;
+            let full = ui.max_rect().width();
+            let sw = 80.0f32.min((full - lw - sp - 24.0).max(40.0));
+            if ui.available_width() < lw + sp + sw + 20.0 {
+                ui.end_row();
+            }
+            ui.spacing_mut().slider_width = sw;
+            ui.label(RichText::new(name).size(12.0));
+            changed |= ui.add(egui::Slider::new(v, range).show_value(false).trailing_fill(true)).changed();
+        };
+        labelled_slider(ui, "Markers", &mut vs.marker_scale, 0.5..=2.0);
+        labelled_slider(ui, "Brightness", &mut vs.map_brightness, 0.4..=1.2);
     });
     changed
 }
@@ -993,8 +1004,12 @@ impl ReplayViewer {
                     let title = if s.view_3d { "Minimap" } else { "2D" };
                     settings_changed |= toggle_row(ui, title, &mut s.view2d, false);
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.add_sized([62.0, 20.0], egui::Label::new(RichText::new("UI scale").strong()));
+                    // The slider (170 pt) + its percentage stay on one row; the hint wraps by itself.
+                    if ui.available_width() < 170.0 + 50.0 {
+                        ui.end_row();
+                    }
                     settings_changed |= ui_scale_slider(ui, &mut s.ui_scale);
                     ui.label(RichText::new("(also Ctrl + mouse wheel)").small().color(Color32::from_gray(140)));
                 });

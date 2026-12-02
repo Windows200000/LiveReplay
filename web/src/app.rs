@@ -740,7 +740,7 @@ impl WebApp {
                     }
                     let date = b.date.get(..16).unwrap_or(&b.date).to_string();
                     let mode = if b.interrupted { format!("{} (interrupted)", b.mode) } else { b.mode.clone() };
-                    let cells = [date, names(b), b.tank.clone(), b.map_display.clone(), mode, b.damage.to_string()];
+                    let cells = [date, names(b), b.tank.clone(), b.map_display.clone(), mode, if b.damage < 0 { "-".into() } else { b.damage.to_string() }];
                     let mut x = rect.left() + 6.0;
                     for ((_, w), c) in COLS.iter().zip(cells) {
                         let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + w - 8.0, rect.bottom()));

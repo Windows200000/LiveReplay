@@ -161,6 +161,7 @@ pub struct BattleInfo {
     pub file_name: String,
     /// Still being played (only visible with a viewing code until finished).
     pub live: bool,
+    /// Damage dealt by the uploader; -1 = unknown (no battle results yet).
     pub damage: i64,
     /// Bytes of battle data.
     pub size: u64,

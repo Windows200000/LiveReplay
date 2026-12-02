@@ -130,11 +130,23 @@ What's planned, what's done, and the project rules. Kept up to date with every c
   (one more than the newest `v<major.minor>.x` release) and builds the apps with that version, so their self-update
   finds it; the rolling pre-release `latest-build` is updated too.
 - Finish the client before the server.
+- Number every user request (R1, R2, ...) in the roadmap's Open list the moment it is made; check the list before finishing.
 - Keep this roadmap (in README.md) complete and current at all times, with every request the user made in the session (also those from before context compaction); work through it without stopping until done.
 
 ### Open
 
-Nothing open.
+Every request gets the next number (R1, R2, ...), stays here until done, then moves to Done with its number.
+
+- R1 (user): display-setting sliders (Markers, Brightness, UI scale) must wrap correctly at every UI scale and never be
+  cut off. Status: code changed (label + slider wrap together, UI scale row wraps), still to check in the app at
+  50%-250%.
+- R2 (user): statistics of unfinished battles (left early, interrupted, in progress) must never say 0 when the value is
+  unknown: show "-". Investigate ways to still get the real numbers (how other replay parsers and the tomato.gg mod
+  handle replays without a results block). Status: "-" done (-1 = unknown in the app's list, the upload and the website
+  list; old index rebuilt); still open: research better sources for the numbers (replay packets of the recorder's own
+  shots, the game's `battle_results` cache is already used).
+- R3 (user): nobody may claim someone else's player name and delete their battles. Consider a Wargaming login (WG
+  OpenID) or checking the game's own session. Status: analysing the current name-ownership model in `server/`.
 
 ### Done
 - Every merge is a release (user): major.minor in `Cargo.toml`, the last number counted up by CI per push to main

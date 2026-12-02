@@ -25,7 +25,7 @@ pub fn cell(info: &ReplayInfo, col: usize) -> String {
         2 => info.map.clone(),
         3 => info.mode.clone(),
         4 => info.date.clone(),
-        5 => info.damage.to_string(),
+        5 => if info.damage < 0 { "-".into() } else { info.damage.to_string() },
         6 => info.server.clone(),
         _ => info.version.clone(),
     }
@@ -118,7 +118,7 @@ impl Table {
             }
         }
         if let Some((lo, hi)) = self.damage {
-            if r.damage < lo || r.damage > hi {
+            if r.damage.max(0) < lo || r.damage.max(0) > hi {
                 return false;
             }
         }

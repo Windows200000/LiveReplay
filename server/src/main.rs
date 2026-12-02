@@ -1499,7 +1499,7 @@ fn new_battle(app: &App, rq: &mut Request, v: Visitor) -> Reply {
         version: nb.version,
         file_name: nb.file_name,
         live: nb.live,
-        damage: 0,
+        damage: -1,
         size: 0,
         gen: 1,
         updated: now(),
@@ -1616,7 +1616,7 @@ fn frames(app: &App, rq: &mut Request, v: Visitor, id: &str, q: &str) -> Reply {
         Arc::make_mut(&mut s.info).interrupted = query(q, "interrupted").is_some();
     }
     if let Some(d) = query(q, "damage").and_then(|d| d.parse::<i64>().ok()) {
-        Arc::make_mut(&mut s.info).damage = d.clamp(0, 1_000_000);
+        Arc::make_mut(&mut s.info).damage = d.clamp(-1, 1_000_000);
     }
     let s = s.clone();
     if listed_change {
