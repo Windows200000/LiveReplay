@@ -2019,6 +2019,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tiny_http",
+ "ureq",
 ]
 
 [[package]]

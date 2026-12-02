@@ -200,8 +200,25 @@ pub fn delete_battle(key: &str, id: &str) -> Result<(), String> {
 
 /// The server operator's contact (for "this player name belongs to another uploader").
 pub fn server_contact() -> Result<String, String> {
+    Ok(server_info()?.contact)
+}
+
+/// About the server: contact, whether names can be proven with a Wargaming login.
+pub fn server_info() -> Result<api::ServerInfo, String> {
     let r = checked(agent().get(&format!("{}/api/info", server_url())).call()).map_err(err)?;
-    Ok(json::<api::ServerInfo>(r)?.contact)
+    json(r)
+}
+
+/// Start a Wargaming login for this PC's key; returns the page to open in the browser.
+pub fn wg_login(key: &str, realm: &str) -> Result<String, String> {
+    let r = checked(agent().post(&format!("{}/api/auth/wg/start?realm={realm}", server_url())).header(api::KEY_HEADER, key).send_empty()).map_err(err)?;
+    Ok(json::<api::WgLogin>(r)?.url)
+}
+
+/// Player names (`REALM:name`) of this PC proven with a Wargaming login.
+pub fn verified_names(key: &str) -> Result<Vec<String>, String> {
+    let r = checked(agent().get(&format!("{}/api/me", server_url())).header(api::KEY_HEADER, key).call()).map_err(err)?;
+    Ok(json::<api::MyData>(r)?.verified)
 }
 
 /// Delete one uploaded replay from the server.

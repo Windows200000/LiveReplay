@@ -17,3 +17,5 @@ getrandom = "0.4"
 flate2 = "1"
 # Web viewer files are also served Brotli-compressed (smaller than gzip).
 brotli = "9"
+# Wargaming login check (see `wg`).
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }

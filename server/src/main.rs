@@ -35,6 +35,7 @@ mod admin;
 mod assets;
 mod guard;
 mod privacy;
+mod wg;
 
 use assets::{AssetMeta, Copy};
 use guard::{Daily, Guard, Visitor};
@@ -205,6 +206,10 @@ struct State {
     claims: HashMap<String, String>,
     /// When each player name was claimed (Unix seconds; names claimed before this was kept: 0).
     claim_times: HashMap<String, u64>,
+    /// Player names proven with a Wargaming login: claim key -> Wargaming account id (see `wg`).
+    verified: HashMap<String, i64>,
+    /// Wargaming logins in progress: state -> (uploader key hash, realm, expiry). Memory only.
+    logins: HashMap<String, (String, String, u64)>,
     /// Battles their uploader deleted: hidden everywhere, erased after [`DELETED_KEEP_DAYS`].
     deleted: HashMap<String, Stored>,
     codes: HashMap<String, Code>,
@@ -388,6 +393,7 @@ impl App {
         }
         write_json(&data.join("claims.json"), &st.claims);
         st.claim_times = read_json(&data.join("claim_times.json"));
+        st.verified = read_json(&data.join("verified.json"));
         for e in std::fs::read_dir(data.join("battles")).into_iter().flatten().flatten() {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "json") {
@@ -458,17 +464,23 @@ impl App {
     /// Write the JSON files that changed (after a request, with the state unlocked while writing).
     fn flush(&self) {
         let _p = self.persist.lock().unwrap_or_else(|e| e.into_inner());
-        let (claims, claim_times, codes, blocked) = {
+        let (claims, claim_times, codes, blocked, verified) = {
             let mut st = self.st();
             let d = std::mem::take(&mut st.dirty);
+            // A name freed (deleted data, operator removal) is no longer proven either.
+            if d.claims {
+                let State { claims, verified, .. } = &mut *st;
+                verified.retain(|c, _| claims.contains_key(c));
+            }
             (
                 d.claims.then(|| serde_json::to_vec(&st.claims).ok()).flatten(),
                 d.claims.then(|| serde_json::to_vec(&st.claim_times).ok()).flatten(),
                 d.codes.then(|| serde_json::to_vec(&st.codes).ok()).flatten(),
                 d.blocked.then(|| serde_json::to_vec(&st.blocked).ok()).flatten(),
+                d.claims.then(|| serde_json::to_vec(&st.verified).ok()).flatten(),
             )
         };
-        for (name, b) in [("claims.json", claims), ("claim_times.json", claim_times), ("codes.json", codes), ("blocked.json", blocked)] {
+        for (name, b) in [("claims.json", claims), ("claim_times.json", claim_times), ("codes.json", codes), ("blocked.json", blocked), ("verified.json", verified)] {
             if let Some(b) = b {
                 let _ = write_atomic(&self.data.join(name), &b);
             }
@@ -974,6 +986,76 @@ fn unlocked(app: &App, st: &State, rq: &Request, v: Visitor) -> (Vec<String>, Ve
     (owners, valid)
 }
 
+/// Start a Wargaming login for the uploader key in the request (see `wg`).
+fn wg_start(app: &App, rq: &Request, v: Visitor, q: &str) -> Reply {
+    let owner = match uploader(app, rq) {
+        Ok(o) => o,
+        Err(e) => return e,
+    };
+    let Some(id) = wg::app_id() else { return Reply::err(404, "Wargaming sign-in is not set up on this server") };
+    let realm = query(q, "realm").unwrap_or_default().to_ascii_uppercase();
+    if wg::api_host(&realm).is_none() {
+        return Reply::err(400, "Wargaming sign-in is only available for EU, NA and ASIA");
+    }
+    if !app.guard.heavy(v) {
+        return Reply::err(429, "too many requests");
+    }
+    let state = token(24);
+    let Some(url) = wg::login_url(&id, &realm, &state) else { return Reply::err(400, "unknown realm") };
+    let t = now();
+    let mut st = app.st();
+    st.logins.retain(|_, l| l.2 > t);
+    if st.logins.len() >= 10_000 || st.logins.values().filter(|l| l.0 == owner).count() >= 5 {
+        return Reply::err(429, "too many sign-ins in progress");
+    }
+    st.logins.insert(state, (owner, realm, t + 900));
+    Reply::json(&WgLogin { url })
+}
+
+/// Where Wargaming sends the browser back after a login: prove the name, give it to the key.
+fn wg_callback(app: &App, v: Visitor, q: &str) -> Reply {
+    let page = |ok: bool, text: &str| Reply::html(wg::page(ok, text)).header("Cache-Control", "no-store");
+    if !app.guard.heavy(v) {
+        return Reply::err(429, "too many requests");
+    }
+    let Some(id) = wg::app_id() else { return Reply::err(404, "not found") };
+    let state = query(q, "state").unwrap_or_default();
+    let login = {
+        let mut st = app.st();
+        st.logins.remove(&state).filter(|l| l.2 > now())
+    };
+    let Some((owner, realm, _)) = login else { return page(false, "This sign-in link has expired or was already used. Start again from LiveReplay.") };
+    if query(q, "status").as_deref() != Some("ok") {
+        return page(false, &format!("Wargaming did not sign you in ({}).", clean(&query(q, "message").unwrap_or_default(), 60)));
+    }
+    let (Some(account), Some(access)) = (query(q, "account_id").and_then(|a| a.parse::<i64>().ok()), query(q, "access_token")) else {
+        return page(false, "Wargaming's answer was incomplete.");
+    };
+    if access.len() > 200 {
+        return page(false, "Wargaming's answer was not valid.");
+    }
+    // Asked outside the lock: Wargaming may take a while.
+    let nick = match wg::verify(&id, &realm, account, &access) {
+        Ok(n) if valid_player(&n) => n,
+        Ok(_) => return page(false, "Wargaming returned an unexpected player name."),
+        Err(e) => return page(false, &e),
+    };
+    let claim = claim_key(&realm, &nick);
+    let mut st = app.st();
+    if st.blocked.contains(&owner) {
+        return page(false, "This uploader is blocked.");
+    }
+    let before = st.claims.insert(claim.clone(), owner.clone());
+    if before.as_ref() != Some(&owner) {
+        st.claim_times.insert(claim.clone(), now());
+    }
+    st.verified.insert(claim, account);
+    st.dirty.claims = true;
+    st.epoch += 1;
+    let taken = if before.is_some_and(|b| b != owner) { " It was claimed by another uploader before; it is yours now." } else { "" };
+    page(true, &format!("{nick} ({realm}) is proven yours: only this PC can upload or delete battles as {nick}.{taken}"))
+}
+
 fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
     let url = rq.url().to_string();
     let (path, q) = url.split_once('?').unwrap_or((&url, ""));
@@ -986,7 +1068,9 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
         (Method::Post, ["api", "battles"]) => new_battle(app, rq, v),
         (Method::Get, ["privacy"]) => Reply::html(privacy::page()),
         (Method::Get, ["legal"]) => Reply::html(privacy::legal()),
-        (Method::Get, ["api", "info"]) => Reply::json(&ServerInfo { contact: contact() }),
+        (Method::Get, ["api", "info"]) => Reply::json(&ServerInfo { contact: contact(), wg_login: wg::app_id().is_some(), wg_required: wg::required() }),
+        (Method::Post, ["api", "auth", "wg", "start"]) => wg_start(app, rq, v, q),
+        (Method::Get, ["api", "auth", "wg", "callback"]) => wg_callback(app, v, q),
         (Method::Delete, ["api", "battles", id]) => {
             let owner = match uploader(app, rq) {
                 Ok(o) => o,
@@ -1016,6 +1100,7 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
                 player_names: st.claims.iter().filter(|(_, k)| **k == owner).map(|(n, _)| n.clone()).collect(),
                 battles,
                 code_expiries: st.codes.values().filter(|c| c.owner == owner && c.expires > t).map(|c| c.expires).collect(),
+                verified: st.verified.keys().filter(|c| st.claims.get(*c) == Some(&owner)).cloned().collect(),
             })
         }
         (Method::Delete, ["api", "me"]) => {
@@ -1402,6 +1487,9 @@ fn new_battle(app: &App, rq: &mut Request, v: Visitor) -> Reply {
     let mut st = app.st();
     // The first key that uploads for a player name owns it.
     let claim = claim_key(&nb.realm, &nb.player);
+    if wg::required() && !(st.verified.contains_key(&claim) && st.claims.get(&claim) == Some(&owner)) {
+        return Reply::err(403, "sign in with Wargaming first (Settings > Server) to upload as this player");
+    }
     match st.claims.get(&claim) {
         Some(k) if *k != owner => {
             let c = contact();

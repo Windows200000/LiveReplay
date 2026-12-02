@@ -44,14 +44,18 @@ results (damage, kills, XP, credits and the other per-player statistics the game
 <li><b>The original replay file</b> of each uploaded battle, as the game wrote it (it also contains the battle chat and the
 uploader's own detailed results). It is kept so that features can later show more of the battle; it is not shown or given
 to anyone except the uploader, and is deleted with the battle.</li>
-<li><b>Uploaders:</b> a random key created by the app (stored only as a hash) and the player names that key uploads for.</li>
+<li><b>Uploaders:</b> a random key created by the app (stored only as a hash) and the player names that key uploads for.
+If you prove a player name with the Wargaming login (optional), the server also keeps that name's <b>Wargaming account
+ID</b>, so nobody else can upload or delete battles as you. The login happens on Wargaming's own website: your password
+never reaches this server, and the sign-in token Wargaming gives back is used once to check the account and then signed
+out, never stored. Deleting your data removes this too.</li>
 <li><b>Live viewing codes:</b> stored only as a hash, with the key that made them and their expiry date. Expired codes are deleted.</li>
 <li><b>Game data</b> (map pictures, 3D models, icons) uploaded by the app from the player's game files, with the hashed
 keys of the apps that sent or confirmed each copy (so that the copy most apps agree on is shown). Votes expire after 120 days.</li>
 </ul>
 
 <h2>What is not stored</h2>
-<p>No IP addresses or access logs, no cookies, no analytics or tracking, no accounts or passwords, no e-mail addresses.
+<p>No IP addresses or access logs, no cookies, no analytics or tracking, no passwords, no e-mail addresses.
 To stop abuse (too many requests, mass uploads, guessing viewing codes), the server counts requests per network address
 in memory only: the address is replaced by a salted hash that changes at every restart, never written to disk, and the
 counts are forgotten after at most a day (legitimate interest, Art. 6(1)(f) GDPR, in keeping the service available).

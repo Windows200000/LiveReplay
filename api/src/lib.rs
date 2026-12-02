@@ -73,6 +73,17 @@ pub struct AssetVote {
 pub struct ServerInfo {
     /// The operator's contact (e-mail or URL) for data and player-name requests; may be empty.
     pub contact: String,
+    /// Players can prove their names with a Wargaming login (`POST /api/auth/wg/start`).
+    pub wg_login: bool,
+    /// Uploads need a name proven with a Wargaming login.
+    pub wg_required: bool,
+}
+
+/// Where to send the browser for a Wargaming login (`POST /api/auth/wg/start?realm=EU`, K).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WgLogin {
+    pub url: String,
 }
 
 /// Where a shared asset stands (`GET /api/asset-status?names=a,b`): "ready" (with `size`),
@@ -141,6 +152,8 @@ pub struct MyData {
     pub battles: Vec<BattleInfo>,
     /// Expiry (Unix seconds) of each active viewing code (codes themselves are only stored hashed).
     pub code_expiries: Vec<u64>,
+    /// Player names (`REALM:name`) of this key proven with a Wargaming login.
+    pub verified: Vec<String>,
 }
 
 /// Header with the operator's admin token (`ADMIN_TOKEN` on the server) for removal requests.

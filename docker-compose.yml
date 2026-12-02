@@ -28,6 +28,11 @@ services:
       - OPERATOR_ADDRESS=${OPERATOR_ADDRESS:-}
       - OPERATOR_PHONE=${OPERATOR_PHONE:-}
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      # Wargaming login to prove player names (application id from developers.wargaming.net);
+      # REQUIRE_WG_LOGIN=1: uploads only for proven names.
+      - WG_APP_ID=${WG_APP_ID:-}
+      - REQUIRE_WG_LOGIN=${REQUIRE_WG_LOGIN:-}
+      - DOMAIN=${DOMAIN:-wot.arne.my}
     volumes:
       # Battles, codes, uploaded map data: back this up. A host folder when DATA_PATH is set.
       - ${DATA_PATH:-livereplay-data}:/data

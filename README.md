@@ -108,6 +108,11 @@ stores and serves it, and the web viewer (the same viewer compiled to WebAssembl
   player is in: objection from a player who didn't upload), block an uploader key (removes everything it uploaded; also
   by player name or battle), restore a battle its uploader deleted (kept `DELETED_KEEP_DAYS`, 30), pin a copy of
   game data, delete one or all game data. Same as `curl` calls, see `api/src/lib.rs`.
+* Proving player names (optional): set `WG_APP_ID` (a free application id from https://developers.wargaming.net,
+  type "Server", with this site's address) to let players sign in with Wargaming from the app (Settings > Server); a
+  proven name belongs to that player's key, also if someone claimed it before. `REQUIRE_WG_LOGIN=1` accepts uploads
+  only for proven names. `PUBLIC_URL` overrides the address Wargaming sends the browser back to (default
+  `https://<DOMAIN>`).
 * Privacy (GDPR): the policy is served at `/privacy` from the operator settings. No IP addresses or access logs, no cookies,
   no tracking. Uploaders consent in the app before the first upload and can download (`GET /api/me`) or delete
   (`DELETE /api/me`, `DELETE /api/battles/<id>`) their data from Settings. "This player name belongs to another
@@ -147,8 +152,8 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   block; the game keeps the results only in its `battle_results/*.dat` cache (deleted at the next game start; wotdecoder
   also backs these up at game start, as we do), and rewrites the replay with the results appended when the player opens
   the battle-result screen. Other parsers (wotreplay-parser) only decode packets (positions, health, shots), no totals.
-  Still open: (a) replays where results were appended in the pickle form (`(d...` block, parsed as null today);
-  (b) archive the cache at game start, not only when the app scans.
+  Done since: a results block in pickle form is read too; the cache is archived every minute while the app runs and
+  learning runs right after new results arrive. Correction (R9 research): the game does not rewrite replays itself.
 - R4 (user): replay list rows coloured by result: light green for a win, light red for a loss. Status: done in code
   (Result column + row tint), not yet seen in the app.
 - R5 (user): the replay list gets a column for basically every result stat, and the user chooses which columns show.
@@ -157,16 +162,28 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   the app.
 - R6 (user): web search must work in the session (needed for researching how other parsers handle unfinished
   replays). Done: the user opened the network; search and downloads work.
-- R7 (user): replays without results must be re-read when results appear (the game rewrites a replay once the
-  battle-result screen was opened). Status: done: every scan re-reads replays without results (a rewritten file also
+- R7 (user): replays without results must be re-read when results appear (a mod such as the OpenWG fix in the
+  tomato.gg mod appends them to the replay; the game alone does not). Status: done: every scan re-reads replays without results (a rewritten file also
   has a new size/date); the manual rescan does the same.
 - R8 (user): "none of my replays have the data from the real .dat": find out why. Status: found the likely cause
   (the layouts are only learned by pairing an archived .dat with a replay *of the same battle that has results*; a .dat
   the game deleted before the app first archived it, or no such pair at all, leaves nothing to decode) but not
   confirmed on the user's machine. `livereplay --results-info` (new) prints what is found / archived / learned /
   matched. Needs its output from the user's PC. Possible fix after that: ship a seed table of field names.
-- R3 (user): nobody may claim someone else's player name and delete their battles. Consider a Wargaming login (WG
-  OpenID) or checking the game's own session. Status: analysing the current name-ownership model in `server/`.
+- R3 (user): nobody may claim someone else's player name and delete their battles. Status: implemented, waiting for
+  the operator's Wargaming application id: optional Wargaming login (`server/src/wg.rs`). Settings > Server > "Sign in with
+  Wargaming" opens Wargaming's own login page; the server checks the returned token with Wargaming (account's private
+  data only comes with its own token), takes the nickname from Wargaming, gives that name to this PC's key (also when
+  another key had taken it) and marks it proven. `WG_APP_ID` enables it, `REQUIRE_WG_LOGIN=1` refuses uploads for names
+  not proven. Tested on a local server: start, single-use state, Wargaming's error for a bad app id. Still to test: a
+  real login with a real application id. Privacy policy updated (account ID kept for proven names).
+- R9 (research for R2/R8): decode the game's cached results without learning, from the game's own scripts. Found
+  (tomato.gg mod research): `res/scripts/common/battle_results/*` in `scripts.pkg` define the field lists
+  (name, type, default, packer, aggFunc, entry type) per game mode, and every packed list starts with a CRC32 of that
+  layout (`DictPacker.checksum`), so a layout read from the game files can be checked against the `.dat`. The files are
+  Python 2 bytecode, so this needs a small .pyc constant reader. Also found: the game itself never adds results to a
+  replay left early; the OpenWG "battle results replays" mod (shipped with the tomato.gg mod) asks the server for them
+  (`battleResultsCache.get`) and appends them as an extra replay block. Status: open.
 
 ### Done
 - Every merge is a release (user): major.minor in `Cargo.toml`, the last number counted up by CI per push to main

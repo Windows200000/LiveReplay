@@ -52,7 +52,11 @@ pub struct App {
     my_battles: Option<Vec<crate::net::api::BattleInfo>>,
     /// The server operator's contact (asked once when the settings are opened).
     server_contact: Option<String>,
-    contact_rx: Option<mpsc::Receiver<String>>,
+    /// Whether the server offers the Wargaming login, and whether uploads need it.
+    wg: (bool, bool),
+    /// Names of this PC proven with a Wargaming login (None = not asked yet).
+    verified: Option<Vec<String>>,
+    contact_rx: Option<mpsc::Receiver<crate::net::api::ServerInfo>>,
     /// New versions (background check, download, install).
     updater: Updater,
     /// The update notice was closed for this state.
@@ -75,6 +79,8 @@ enum CodeOp {
     DeletedAll(usize),
     Battles(Vec<crate::net::api::BattleInfo>),
     BattleDeleted(String),
+    /// Names proven with a Wargaming login.
+    Verified(Vec<String>),
 }
 
 /// What uploading means, shown before the first upload (and in Settings).
@@ -117,6 +123,8 @@ impl Default for App {
             confirm_delete: false,
             my_battles: None,
             server_contact: None,
+            wg: (false, false),
+            verified: None,
             contact_rx: None,
             cfg,
             entries: Vec::new(),
@@ -533,12 +541,66 @@ impl App {
             if self.server_contact.is_none() && self.contact_rx.is_none() {
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = tx.send(upload::server_contact().unwrap_or_default());
+                    let _ = tx.send(upload::server_info().unwrap_or_default());
                 });
                 self.contact_rx = Some(rx);
             }
             if let Some(c) = self.contact_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-                self.server_contact = Some(c);
+                self.server_contact = Some(c.contact);
+                self.wg = (c.wg_login, c.wg_required);
+                if c.wg_login && !draft.upload_key.is_empty() && self.code_rx.is_none() {
+                    let (tx, rx) = mpsc::channel();
+                    let key = draft.upload_key.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(upload::verified_names(&key).map(CodeOp::Verified));
+                    });
+                    self.code_rx = Some(rx);
+                }
+            }
+            if self.wg.0 {
+                ui.horizontal_wrapped(|ui| {
+                    let proven = self.verified.as_ref().filter(|v| !v.is_empty());
+                    match proven {
+                        Some(v) => {
+                            ui.label(RichText::new(format!("Proven with Wargaming: {}", v.join(", "))).color(Color32::from_rgb(140, 220, 140)));
+                        }
+                        None => {
+                            ui.label(if self.wg.1 { "This server needs your player name proven with a Wargaming login before uploading." } else { "Prove your player name, so nobody else can upload or delete battles as you:" });
+                        }
+                    }
+                    if ui.add_enabled(self.code_rx.is_none(), egui::Button::new("Sign in with Wargaming")).on_hover_text("Opens Wargaming's own login page in your browser; your password never reaches LiveReplay").clicked() {
+                        let (tx, rx) = mpsc::channel();
+                        let key = draft.upload_key.clone();
+                        let game_dir = draft.game_dir.clone();
+                        let before = self.verified.clone().unwrap_or_default();
+                        let ctx = ui.ctx().clone();
+                        std::thread::spawn(move || {
+                            let realm = crate::gamedata::find_game_dir(&game_dir).map(crate::gamedata::GameData::new).map(|g| g.realm()).unwrap_or_else(|| "EU".into());
+                            match upload::wg_login(&key, &realm) {
+                                Ok(url) => {
+                                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                                    // Wait for the login to finish in the browser (up to 15 minutes).
+                                    for _ in 0..300 {
+                                        std::thread::sleep(std::time::Duration::from_secs(3));
+                                        if let Ok(v) = upload::verified_names(&key) {
+                                            if v.len() > before.len() {
+                                                let _ = tx.send(Ok(CodeOp::Verified(v)));
+                                                ctx.request_repaint();
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    let _ = tx.send(Err("Wargaming sign-in not finished".into()));
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Err(e));
+                                }
+                            }
+                        });
+                        self.code_rx = Some(rx);
+                        self.code_msg = "Finish the sign-in in your browser...".into();
+                    }
+                });
             }
             let contact = self.server_contact.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| "the server operator (see the privacy policy)".into());
             ui.add(
@@ -657,6 +719,12 @@ impl App {
                             l.retain(|b| b.id != id);
                         }
                         self.code_msg = "Deleted from the server".into();
+                    }
+                    Ok(CodeOp::Verified(v)) => {
+                        if !self.verified.as_ref().is_some_and(|old| old.len() >= v.len()) && self.code_msg.starts_with("Finish the sign-in") {
+                            self.code_msg = "Signed in with Wargaming".into();
+                        }
+                        self.verified = Some(v);
                     }
                     Err(e) => self.code_msg = e,
                 }
