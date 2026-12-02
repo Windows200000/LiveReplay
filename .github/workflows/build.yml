@@ -51,8 +51,7 @@ jobs:
           - { name: linux-x64, os: ubuntu-24.04, bin: livereplay }
           - { name: linux-arm64, os: ubuntu-24.04-arm, bin: livereplay }
           - { name: macos-x64, os: macos-15-intel, bin: livereplay }
-          # macOS 14 (Apple silicon): GitHub's macos-15 arm64 runners often queue for a long time.
-          - { name: macos-arm64, os: macos-14, bin: livereplay }
+          - { name: macos-arm64, os: macos-15, bin: livereplay }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
