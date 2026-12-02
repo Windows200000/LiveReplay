@@ -279,6 +279,8 @@ pub struct WebApp {
     filter_changed_at: Option<f64>,
     icons: Option<Arc<IconPack>>,
     icons_state: u8, // 0 = not asked, 1 = loading, 2 = done
+    /// UI scale on the battle list (shared with the viewer's setting).
+    ui_scale: f32,
     /// The game's stat icons (from the icon pack the apps upload) for the battle list, as in the app.
     list_icons: livereplay::viewer::theme::IconTextures,
     open: Option<Open>,
@@ -349,6 +351,7 @@ impl WebApp {
             icons: None,
             icons_state: 0,
             list_icons: Default::default(),
+            ui_scale: livereplay::viewer::settings::ViewerSettings::load().ui_scale,
             open: None,
             serial: 0,
             route: String::new(),
@@ -686,6 +689,13 @@ impl WebApp {
 
     fn battles_page(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
+        // Ctrl + wheel / Ctrl +/- change the UI scale here too (as on the app's replay list).
+        if livereplay::viewer::player::ui_scale_input(ctx, &mut self.ui_scale) {
+            let mut vs = livereplay::viewer::settings::ViewerSettings::load();
+            vs.ui_scale = self.ui_scale;
+            vs.save();
+        }
+        livereplay::viewer::player::apply_ui_scale(ctx, self.ui_scale);
         // The game's stat icons for the list's columns (also before any battle is opened).
         if self.icons_state == 0 {
             self.icons_state = 1;
@@ -965,11 +975,6 @@ impl WebApp {
                         o.push_update();
                     }
                 }
-                if let Some(link) = o.viewer.share_link() {
-                    if ui.button("Copy link").on_hover_text("Link to this moment and view (also: right-click the map)").clicked() {
-                        ui.ctx().copy_text(link);
-                    }
-                }
             });
         });
         if let Some(e) = &o.error {
@@ -1003,6 +1008,8 @@ impl WebApp {
             go("/");
             self.route = "/".into();
             self.open = None;
+            // The viewer may have changed the UI scale.
+            self.ui_scale = livereplay::viewer::settings::ViewerSettings::load().ui_scale;
             self.next_live = 0.0;
             if self.list.is_none() {
                 self.load_list(ctx);
