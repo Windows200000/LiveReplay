@@ -475,6 +475,13 @@ impl App {
                         ui.spinner();
                         ui.label("Finish the sign-in in your browser...");
                     });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        // The browser page was closed or failed: start over (opens a new sign-in page).
+                        if ui.button("Try again").on_hover_text("Opens a new Wargaming sign-in page in your browser").clicked() {
+                            action = Some(true);
+                        }
+                    });
                 }
                 Gate::NeedLogin(msg) => {
                     if !msg.is_empty() {
