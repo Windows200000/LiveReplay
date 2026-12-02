@@ -215,6 +215,12 @@ pub fn wg_login(key: &str, realm: &str) -> Result<String, String> {
     Ok(json::<api::WgLogin>(r)?.url)
 }
 
+/// A one-time link (valid a minute) that opens the website signed in as this PC's proven player.
+pub fn website_link(key: &str) -> Result<String, String> {
+    let r = checked(agent().post(&format!("{}/api/auth/handoff", server_url())).header(api::KEY_HEADER, key).send_empty()).map_err(err)?;
+    Ok(json::<api::WgLogin>(r)?.url)
+}
+
 /// Player names (`REALM:name`) of this PC proven with a Wargaming login.
 pub fn verified_names(key: &str) -> Result<Vec<String>, String> {
     let r = checked(agent().get(&format!("{}/api/me", server_url())).header(api::KEY_HEADER, key).call()).map_err(err)?;

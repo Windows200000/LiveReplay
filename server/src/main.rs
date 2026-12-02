@@ -201,6 +201,9 @@ struct WebLogin {
     expires: u64,
 }
 
+/// How long a link from the app that signs the website in stays usable (once).
+const HANDOFF_SECS: u64 = 60;
+
 /// How long a website sign-in lasts.
 const SESSION_DAYS: u64 = 30;
 
@@ -222,6 +225,9 @@ struct State {
     verified: HashMap<String, i64>,
     /// Website sign-ins: session token hash -> (claim key of the proven player, Wargaming account, expiry).
     sessions: HashMap<String, WebLogin>,
+    /// One-time links from the app to the website, signed in: token hash -> sign-in. Memory only,
+    /// valid [`HANDOFF_SECS`].
+    handoffs: HashMap<String, WebLogin>,
     /// Wargaming logins in progress: state -> (uploader key hash or "" for a website sign-in,
     /// realm, expiry). Memory only.
     logins: HashMap<String, (String, String, u64)>,
@@ -1183,6 +1189,42 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
         (Method::Post, ["api", "auth", "wg", "start"]) => wg_start(app, rq, v, q),
         (Method::Get, ["api", "auth", "wg", "callback"]) => wg_callback(app, v, q),
         (Method::Get, ["api", "auth", "wg", "web"]) => wg_web_start(app, v, q),
+        // The app opens the website signed in as its proven player: a one-time link (60 s).
+        (Method::Post, ["api", "auth", "handoff"]) => {
+            let owner = match uploader(app, rq) {
+                Ok(o) => o,
+                Err(e) => return e,
+            };
+            let t = now();
+            let mut st = app.st();
+            let Some((claim, account)) = st.verified.iter().find(|(c, _)| st.claims.get(*c) == Some(&owner)).map(|(c, a)| (c.clone(), *a)) else {
+                return Reply::err(403, "no player name of this PC is proven with Wargaming");
+            };
+            st.handoffs.retain(|_, h| h.expires > t);
+            if st.handoffs.len() >= 10_000 {
+                return Reply::err(429, "too many requests");
+            }
+            let tok = token(32);
+            st.handoffs.insert(sha_hex(tok.as_bytes()), WebLogin { claim, account, expires: t + HANDOFF_SECS });
+            Reply::json(&WgLogin { url: format!("{}/api/auth/handoff?t={tok}", wg::public_url()) })
+        }
+        (Method::Get, ["api", "auth", "handoff"]) => {
+            let tok = query(q, "t").unwrap_or_default();
+            let t = now();
+            let mut st = app.st();
+            let Some(h) = st.handoffs.remove(&sha_hex(tok.as_bytes())).filter(|h| h.expires > t) else {
+                // Used or expired: just the website, not signed in.
+                return Reply { status: 302, body: Body::Bytes(Arc::from(&[][..])), ctype: "text/plain", headers: vec![], compress: false }.header("Location", "/").header("Cache-Control", "no-store");
+            };
+            st.sessions.retain(|_, s| s.expires > t);
+            let session = token(32);
+            st.sessions.insert(sha_hex(session.as_bytes()), WebLogin { claim: h.claim, account: h.account, expires: t + SESSION_DAYS * 86400 });
+            st.dirty.sessions = true;
+            Reply { status: 302, body: Body::Bytes(Arc::from(&[][..])), ctype: "text/plain", headers: vec![], compress: false }
+                .header("Location", format!("/#wg-session={session}"))
+                .header("Cache-Control", "no-store")
+                .header("Referrer-Policy", "no-referrer")
+        }
         (Method::Get, ["api", "auth", "session"]) => {
             let st = app.st();
             let s = web_login(&st, rq);

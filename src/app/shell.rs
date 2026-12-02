@@ -307,6 +307,22 @@ impl App {
                 {
                     self.open_live();
                 }
+                ui.separator();
+                // The website: opened signed in (when this PC's name is proven); the plain address can be copied.
+                let site = upload::server_url();
+                let shown = site.trim_start_matches("https://").trim_start_matches("http://").to_string();
+                let link = ui.link(format!("{shown} \u{2197}")).on_hover_text("Open the website (signed in as you, if your name is linked with Wargaming)");
+                if link.clicked() {
+                    let (key, ctx2) = (self.cfg.upload_key.clone(), ui.ctx().clone());
+                    std::thread::spawn(move || {
+                        let url = upload::website_link(&key).unwrap_or_else(|_| upload::server_url());
+                        ctx2.open_url(egui::OpenUrl::new_tab(url));
+                    });
+                }
+                if ui.small_button("Copy").on_hover_text(format!("Copy {site}")).clicked() {
+                    ui.ctx().copy_text(site.clone());
+                    self.status = format!("Copied {site}");
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let chosen = self.selected.and_then(|i| self.entries.get(i)).map(|e| PathBuf::from(&e.path));
                     if ui.add_enabled(chosen.is_some(), egui::Button::new("Watch in game")).clicked() {
