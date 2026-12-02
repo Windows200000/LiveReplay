@@ -39,6 +39,8 @@
 //! - `DELETE /api/admin/players/{realm:name}`: remove the battles uploaded for this player name
 //!   (whatever key sent them) and free the name; `?everywhere=1`: also every battle others
 //!   uploaded that the player is in (objection by a player who didn't upload)
+//! - `POST /api/admin/players/REALM:name/merge`: move every battle uploaded under a proven player name
+//!   to the key that owns the name (one-time merge after the Wargaming login)
 //! - `POST /api/admin/block?battle=ID` / `?player=REALM:name` / `?key=HASHPREFIX`: block the
 //!   uploader key and remove everything it uploaded;  `DELETE /api/admin/block/{hashprefix}`
 //! - `DELETE /api/admin/assets/{name}`, `DELETE /api/admin/assets`: remove shared game data

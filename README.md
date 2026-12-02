@@ -111,8 +111,9 @@ stores and serves it, and the web viewer (the same viewer compiled to WebAssembl
 * Proving player names: set `WG_APP_ID` (a free application id from https://developers.wargaming.net, type
   "Server", with the server's outgoing IP address) to let players sign in with Wargaming from the app (Settings >
   Server). Uploads (battles and game data) are then only accepted for names proven this way (`REQUIRE_WG_LOGIN=0`
-  turns that off, for a test server). A proven name belongs to that player's key, also if someone claimed it before,
-  and every battle uploaded under that name by any key moves to it. The check always runs on the server: it asks
+  turns that off, for a test server). A proven name belongs to that player's key, also if someone claimed it before.
+  Earlier uploads under that name are not moved automatically; the operator moves them once with
+  `curl -X POST -H "X-Livereplay-Admin: $ADMIN_TOKEN" https://<domain>/api/admin/players/EU:name/merge`. The check always runs on the server: it asks
   Wargaming whether the returned sign-in belongs to the account and takes the name from Wargaming's answer. `PUBLIC_URL` overrides the address Wargaming sends the browser back to (default
   `https://<DOMAIN>`). Website visitors can sign in with Wargaming too (Live battles > Sign in with Wargaming): they
   then see their own live battles and the live uploads of players who list them as a teammate in that battle, without
@@ -186,6 +187,11 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   mouse while open). Status: done in code.
 - R17 (user): replay list headers never wrap (icon + name + sort arrow + funnel on one line): each column is at least
   as wide as its header. Status: done in code.
+- R18 (user): the website's battle list gets what the desktop list has (filters per column, result columns and
+  colours, column chooser). Status: open (the website list is a separate, simpler page: `web/src/app.rs`).
+- R19 (user): signing in never moves earlier battles automatically (exploit risk); a one-time operator merge
+  instead (`POST /api/admin/players/REALM:name/merge`, only for a proven name). With the login on, a battle belongs
+  only to the key that uploaded it. Status: done in code.
 - R13 (user): uploading only with a Wargaming-linked name; signing in moves all battles under that name to the
   signed-in key. Status: done in code (server refuses battle and game-data uploads from keys without a proven name
   whenever `WG_APP_ID` is set; tested on a local server: unverified key 403, verified key accepted). Needs the

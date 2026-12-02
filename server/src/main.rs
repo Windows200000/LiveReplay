@@ -903,7 +903,10 @@ fn is_live(s: &Stored, t: u64) -> bool {
 /// uploaded for (an older key of the same player, e.g. after a reinstall). Uploads by other
 /// players that this player is in are never theirs.
 fn owns(st: &State, owner: &str, s: &Stored) -> bool {
-    s.owner == owner || st.claims.get(&claim_key(&s.info.realm, &s.info.player)).is_some_and(|k| k == owner)
+    // With the Wargaming login, only the key that uploaded a battle owns it (earlier uploads under
+    // a name are moved to its proven owner only by the operator, `/admin` > merge). Without it, the
+    // key that owns the player name also owns the name's uploads by older keys (same player, new install).
+    s.owner == owner || (!wg::required() && st.claims.get(&claim_key(&s.info.realm, &s.info.player)).is_some_and(|k| k == owner))
 }
 
 /// The same battle uploaded more than once for the same player (also by different keys): same
@@ -1141,24 +1144,11 @@ fn wg_callback(app: &App, v: Visitor, q: &str) -> Reply {
     }
     st.verified.insert(claim.clone(), account);
     st.dirty.claims = true;
-    // Every battle uploaded under this name (by any key, e.g. an older install) now belongs to
-    // the signed-in key.
-    let ids: Vec<String> = st.battles.values().filter(|s| s.owner != owner && claim_key(&s.info.realm, &s.info.player) == claim).map(|s| s.info.id.clone()).collect();
-    let moved = ids.len();
-    for id in &ids {
-        if let Some(s) = st.battles.get_mut(id) {
-            s.owner = owner.clone();
-        }
-    }
-    let stored: Vec<Stored> = ids.iter().filter_map(|id| st.battles.get(id).cloned()).collect();
+    // Earlier uploads under this name stay with the key that uploaded them (never moved
+    // automatically); the operator can move them on /admin.
     st.epoch += 1;
-    drop(st);
-    for s in &stored {
-        app.save_battle(s);
-    }
     let taken = if before.as_ref().is_some_and(|b| *b != owner) { " It was claimed by another uploader before; it is yours now." } else { "" };
-    let moved = if moved > 0 { format!(" {moved} earlier battles under this name were moved to this PC.") } else { String::new() };
-    page(true, &format!("{nick} ({realm}) is proven yours: only this PC can upload or delete battles as {nick}.{taken}{moved}"))
+    page(true, &format!("{nick} ({realm}) is proven yours: only this PC can upload battles as {nick}.{taken}"))
 }
 
 fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {

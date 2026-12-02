@@ -303,6 +303,30 @@ pub fn route(app: &App, rq: &mut Request, method: &Method, parts: &[&str], q: &s
             st.dirty.claims = true;
             Reply::json(&ids)
         }
+        (Method::Post, ["players", name, "merge"]) => {
+            // One-time merge: every battle uploaded under this player name (by any key) goes to the
+            // key that owns the name now (proven with the Wargaming login).
+            let (realm, name) = player_arg(&url_decode(name));
+            let Some(realm) = realm else { return Reply::err(400, "give the player as REALM:name") };
+            let claim = claim_key(&realm, &name);
+            let Some(owner) = st.claims.get(&claim).cloned() else { return Reply::err(404, "nobody owns this player name") };
+            if !st.verified.contains_key(&claim) {
+                return Reply::err(409, "this player name is not proven with a Wargaming login yet");
+            }
+            let ids: Vec<String> = st.battles.values().filter(|s| s.owner != owner && claim_key(&s.info.realm, &s.info.player) == claim).map(|s| s.info.id.clone()).collect();
+            for id in &ids {
+                if let Some(s) = st.battles.get_mut(id) {
+                    s.owner = owner.clone();
+                }
+            }
+            let stored: Vec<Stored> = ids.iter().filter_map(|id| st.battles.get(id).cloned()).collect();
+            st.epoch += 1;
+            drop(st);
+            for s in &stored {
+                app.save_battle(s);
+            }
+            Reply::json(&ids)
+        }
         (Method::Post, ["block"]) => {
             let key = if let Some(id) = query(q, "battle") {
                 st.battles.get(&id).map(|s| s.owner.clone())
