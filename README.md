@@ -138,6 +138,7 @@ What's planned, what's done, and the project rules. Kept up to date with every c
 - Every push to main is a release (CI `publish` job): `Cargo.toml` sets major.minor, CI counts the last number up
   (one more than the newest `v<major.minor>.x` release) and builds the apps with that version, so their self-update
   finds it; the rolling pre-release `latest-build` is updated too.
+- Always merge finished work into `main` and push it (the user's server update script deploys `main`).
 - Finish the client before the server.
 - Number every user request (R1, R2, ...) in the roadmap's Open list the moment it is made; check the list before finishing.
 - Keep this roadmap (in README.md) complete and current at all times, with every request the user made in the session (also those from before context compaction); work through it without stopping until done.
@@ -183,6 +184,8 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   column (chooser and headers). Status: done in code.
 - R16 (user): the replay list's right-click menu stays about the column that was right-clicked (it followed the
   mouse while open). Status: done in code.
+- R17 (user): replay list headers never wrap (icon + name + sort arrow + funnel on one line): each column is at least
+  as wide as its header. Status: done in code.
 - R13 (user): uploading only with a Wargaming-linked name; signing in moves all battles under that name to the
   signed-in key. Status: done in code (server refuses battle and game-data uploads from keys without a proven name
   whenever `WG_APP_ID` is set; tested on a local server: unverified key 403, verified key accepted). Needs the

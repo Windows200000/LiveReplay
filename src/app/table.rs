@@ -303,7 +303,15 @@ impl Table {
         });
 
         let cols: Vec<usize> = (0..NCOLS).filter(|&c| self.is_shown(c)).collect();
-        let total_w: f32 = cols.iter().map(|&c| WIDTHS[c]).sum::<f32>().max(100.0);
+        // Each column at least as wide as its header on one line: icon, name, sort arrow, funnel.
+        let header_font = egui::FontId::proportional(14.0);
+        let widths: Vec<f32> = (0..NCOLS)
+            .map(|c| {
+                let text = ui.painter().layout_no_wrap(format!("     {} \u{2B07}", COLUMNS[c]), header_font.clone(), Color32::WHITE).size().x;
+                WIDTHS[c].max(text + 44.0)
+            })
+            .collect();
+        let total_w: f32 = cols.iter().map(|&c| widths[c]).sum::<f32>().max(100.0);
         egui::ScrollArea::horizontal().auto_shrink([false; 2]).show(ui, |ui| {
             ui.set_min_width(total_w);
             // Header: one cell per column at exactly the column's position; click = sort,
@@ -312,13 +320,13 @@ impl Table {
             let mut x = hrect.left();
             for &c in &cols {
                 let name = &COLUMNS[c];
-                let cell_rect = Rect::from_min_size(Pos2::new(x, hrect.top()), Vec2::new(WIDTHS[c], hrect.height()));
-                x += WIDTHS[c];
+                let cell_rect = Rect::from_min_size(Pos2::new(x, hrect.top()), Vec2::new(widths[c], hrect.height()));
+                x += widths[c];
                 let funnel_rect = Rect::from_center_size(Pos2::new(cell_rect.right() - 14.0, cell_rect.center().y), Vec2::splat(20.0));
                 let label_rect = Rect::from_min_max(cell_rect.min, Pos2::new(funnel_rect.left() - 2.0, cell_rect.max.y));
                 let active = sort.0 == c;
                 let arrow = if !active { "" } else if sort.1 { " \u{2B07}" } else { " \u{2B06}" };
-                let label = egui::Button::selectable(active, RichText::new(format!("     {name}{arrow}")).strong());
+                let label = egui::Button::selectable(active, RichText::new(format!("     {name}{arrow}")).strong()).wrap_mode(egui::TextWrapMode::Extend);
                 let resp = ui.put(label_rect, label).on_hover_text("Sort");
                 let icon_x = resp.rect.center().x - ui.painter().layout_no_wrap(format!("     {name}{arrow}"), egui::FontId::proportional(14.0), Color32::WHITE).size().x / 2.0 + 8.0;
                 theme::stat_icon(ui.painter(), icons, col_icon(c), Pos2::new(icon_x, resp.rect.center().y), 13.0, theme::stat_color(col_icon(c)));
@@ -373,7 +381,7 @@ impl Table {
                     let mut x = rect.left();
                     let mut hovered_col = None;
                     for &c in &cols {
-                        let cr = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(WIDTHS[c], ROW_H));
+                        let cr = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(widths[c], ROW_H));
                         if hovered && pointer.map(|pt| cr.contains(pt)).unwrap_or(false) {
                             hovered_col = Some(c);
                             p.rect_filled(cr.shrink(1.0), 4.0, Color32::from_white_alpha(14));
@@ -389,7 +397,7 @@ impl Table {
                         let galley = p.layout_no_wrap(text, egui::FontId::proportional(13.5), color);
                         let clip = p.with_clip_rect(cr.shrink2(Vec2::new(6.0, 0.0)));
                         clip.galley(Pos2::new(cr.left() + 8.0, cr.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
-                        x += WIDTHS[c];
+                        x += widths[c];
                     }
                     if resp.clicked() {
                         *selected = Some(idx);
