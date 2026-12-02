@@ -1,0 +1,771 @@
+//! Battle list table shared by the desktop replay list and the website's battle list: columns
+//! (with icons), cell text, sorting, result tint (win / loss / draw), per-column filters (value
+//! lists, date calendar with range dragging, number min/max slider), the column chooser, and the
+//! row right-click menu (filter by / sort by; the caller adds its own actions below).
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+
+use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+
+use crate::viewer::theme;
+
+/// One battle as a list row. Numbers: -1 = unknown (shown as "-", never as 0).
+pub trait BattleRow {
+    fn player(&self) -> Cow<'_, str>;
+    fn tank(&self) -> &str;
+    fn map(&self) -> &str;
+    fn mode(&self) -> Cow<'_, str>;
+    /// As written by the game: "dd.mm.yyyy hh:mm:ss".
+    fn date(&self) -> &str;
+    /// 1 = win, 0 = loss, 2 = draw; None = unknown.
+    fn outcome(&self) -> Option<u8>;
+    fn damage(&self) -> i64;
+    /// The result numbers after Damage, in `COLUMNS` order (Assisted ... Lifetime); may be short.
+    fn stats(&self) -> &[i64];
+    fn server(&self) -> &str;
+    fn version(&self) -> &str;
+}
+
+/// A battle on the website: the names are everyone who uploaded it.
+impl BattleRow for livereplay_api::BattleInfo {
+    fn player(&self) -> Cow<'_, str> {
+        if self.uploaders.len() > 1 {
+            Cow::Owned(self.uploaders.join(", "))
+        } else {
+            Cow::Borrowed(&self.player)
+        }
+    }
+    fn tank(&self) -> &str {
+        &self.tank
+    }
+    fn map(&self) -> &str {
+        &self.map_display
+    }
+    fn mode(&self) -> Cow<'_, str> {
+        if self.interrupted {
+            Cow::Owned(format!("{} (interrupted)", self.mode))
+        } else {
+            Cow::Borrowed(&self.mode)
+        }
+    }
+    fn date(&self) -> &str {
+        &self.date
+    }
+    fn outcome(&self) -> Option<u8> {
+        self.outcome
+    }
+    fn damage(&self) -> i64 {
+        self.damage
+    }
+    fn stats(&self) -> &[i64] {
+        &self.stats
+    }
+    fn server(&self) -> &str {
+        &self.realm
+    }
+    fn version(&self) -> &str {
+        &self.version
+    }
+}
+
+pub const COLUMNS: [&str; NCOLS] = [
+    "Player", "Tank", "Map", "Mode", "Date", "Result", "Damage", "Assisted", "Blocked", "Kills", "Spotted", "Shots", "Hits", "Pens", "XP", "Credits", "Received",
+    "Lifetime", "Server", "Version",
+];
+// Wide enough for each header (name + sort arrow + filter funnel) on one line.
+const WIDTHS: [f32; NCOLS] = [150.0, 190.0, 140.0, 200.0, 150.0, 92.0, 100.0, 104.0, 100.0, 80.0, 100.0, 88.0, 78.0, 80.0, 74.0, 98.0, 108.0, 104.0, 90.0, 230.0];
+pub const NCOLS: usize = 20;
+pub const DATE: usize = 4;
+const RESULT: usize = 5;
+/// Number columns (Damage ... Lifetime): range filter, sorted by value, "-" when unknown.
+const NUM_FIRST: usize = 6;
+const NUM_LAST: usize = 17;
+const LIFETIME: usize = 17;
+/// Shown until the user chooses (the original columns plus Result).
+const DEFAULT_SHOWN: [usize; 9] = [0, 1, 2, 3, 4, 5, 6, 18, 19];
+
+fn is_num(c: usize) -> bool {
+    (NUM_FIRST..=NUM_LAST).contains(&c)
+}
+
+/// A number column's value; -1 = unknown.
+fn num(r: &impl BattleRow, c: usize) -> i64 {
+    if c == NUM_FIRST {
+        r.damage()
+    } else {
+        r.stats().get(c - NUM_FIRST - 1).copied().unwrap_or(-1)
+    }
+}
+
+/// Sortable form of a game date "dd.mm.yyyy hh:mm:ss" ("yyyymmddhhmmss").
+pub fn date_key(date: &str) -> String {
+    let (day, time) = date.split_once(' ').unwrap_or((date, ""));
+    match day.split('.').collect::<Vec<_>>()[..] {
+        [d, m, y] => format!("{y}{m:0>2}{d:0>2}{}", time.replace(':', "")),
+        _ => date.to_string(),
+    }
+}
+
+/// Sort order of two battles in a column.
+pub fn compare(a: &impl BattleRow, b: &impl BattleRow, c: usize) -> std::cmp::Ordering {
+    let text = |s: &str| s.to_lowercase();
+    // Result: win, draw, loss, unknown.
+    let rank = |o: Option<u8>| match o {
+        Some(1) => 3,
+        Some(2) => 2,
+        Some(_) => 1,
+        None => 0,
+    };
+    match c {
+        0 => text(&a.player()).cmp(&text(&b.player())),
+        1 => text(a.tank()).cmp(&text(b.tank())),
+        2 => text(a.map()).cmp(&text(b.map())),
+        3 => a.mode().cmp(&b.mode()),
+        RESULT => rank(a.outcome()).cmp(&rank(b.outcome())),
+        c if is_num(c) => num(a, c).cmp(&num(b, c)),
+        18 => a.server().cmp(b.server()),
+        19 => a.version().cmp(b.version()),
+        _ => date_key(a.date()).cmp(&date_key(b.date())),
+    }
+}
+
+/// Sort rows by a column (`desc` = descending); ties newest first.
+pub fn sort<T: BattleRow>(rows: &mut [T], (col, desc): (usize, bool)) {
+    rows.sort_by(|a, b| {
+        let primary = compare(a, b, col);
+        let primary = if desc { primary.reverse() } else { primary };
+        primary.then_with(|| date_key(b.date()).cmp(&date_key(a.date())))
+    });
+}
+
+/// Icon of each column (header and column chooser).
+fn col_icon(c: usize) -> theme::Icon {
+    use theme::Icon::*;
+    [Player, Tank, Map, Mode, Date, Result, Damage, Assist, Blocked, Kills, Spotted, Shots, Hits, Pens, Xp, Credits, Received, Clock, Server, Version][c]
+}
+
+/// Row tint by result: light green for a win, light red for a loss, grey for a draw.
+pub fn result_tint(outcome: Option<u8>) -> Option<Color32> {
+    match outcome {
+        Some(1) => Some(Color32::from_rgba_unmultiplied(120, 220, 120, 34)),
+        Some(0) => Some(Color32::from_rgba_unmultiplied(235, 110, 110, 38)),
+        // Draw: grey; no result: no tint.
+        Some(2) => Some(Color32::from_rgba_unmultiplied(170, 170, 170, 34)),
+        _ => None,
+    }
+}
+const ROW_H: f32 = 26.0;
+
+/// A calendar day as (year, month, day).
+pub type Day = (i32, u32, u32);
+
+pub fn cell(r: &impl BattleRow, col: usize) -> String {
+    match col {
+        0 => r.player().into_owned(),
+        1 => r.tank().to_string(),
+        2 => r.map().to_string(),
+        3 => r.mode().into_owned(),
+        DATE => r.date().to_string(),
+        RESULT => match r.outcome() {
+            Some(1) => "Win".into(),
+            Some(2) => "Draw".into(),
+            Some(_) => "Loss".into(),
+            None => "-".into(),
+        },
+        c if is_num(c) => match num(r, c) {
+            v if v < 0 => "-".into(),
+            v if c == LIFETIME => format!("{}:{:02}", v / 60, v % 60),
+            v => v.to_string(),
+        },
+        18 => r.server().to_string(),
+        _ => r.version().to_string(),
+    }
+}
+
+/// "dd.mm.yyyy hh:mm:ss" -> (y, m, d)
+pub fn day_of(date: &str) -> Option<Day> {
+    let d = date.split(' ').next()?;
+    let mut it = d.split('.');
+    let (dd, mm, yy) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    Some((yy, mm, dd))
+}
+
+fn days_in_month(y: i32, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        _ => 28,
+    }
+}
+
+/// 0 = Monday
+fn weekday(y: i32, m: u32, d: u32) -> u32 {
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if m < 3 { y - 1 } else { y };
+    let w = (y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d as i32) % 7; // 0 = Sunday
+    ((w + 6) % 7) as u32
+}
+
+#[derive(Default)]
+struct Filters {
+    /// Allowed values per text column (None = no filter).
+    values: [Option<BTreeSet<String>>; NCOLS],
+    /// Inclusive date range.
+    dates: Option<(Day, Day)>,
+    /// Allowed range per number column.
+    ranges: [Option<(i64, i64)>; NCOLS],
+    /// Calendar month being shown and a drag in progress.
+    cal_month: Option<(i32, u32)>,
+    cal_drag: Option<Day>,
+    search: [String; NCOLS],
+    /// Filter menu that was just opened: its search field takes the keyboard.
+    focus_search: Option<usize>,
+}
+
+pub struct Table {
+    f: Filters,
+    /// Which columns are shown (empty = the defaults).
+    shown: Vec<bool>,
+    /// Column that was right-clicked (the open context menu stays about it while the mouse moves).
+    menu_col: usize,
+    /// Header of the names column ("Player"; "Uploaders" on the website).
+    pub player_label: &'static str,
+    /// What the rows are, for "N of M ...".
+    pub noun: &'static str,
+    /// A click opens the row (website); else a click selects and a double click opens.
+    pub click_opens: bool,
+    /// Rows in their own (virtualised) vertical scroll area; else laid out in the parent.
+    pub scroll_rows: bool,
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        Self { f: Filters::default(), shown: Vec::new(), menu_col: 0, player_label: COLUMNS[0], noun: "replays", click_opens: false, scroll_rows: true }
+    }
+}
+
+pub enum Action<X> {
+    None,
+    /// Open the row with this index.
+    Open(usize),
+    Sort(usize, bool),
+    /// From the caller's own right-click menu items.
+    Other(X),
+}
+
+/// Filter (funnel) icon centred at `c`, half-width `r`.
+fn funnel(p: &egui::Painter, c: Pos2, r: f32, color: Color32) {
+    let top = c.y - r * 0.8;
+    let mid = c.y + r * 0.1;
+    let pts = vec![
+        Pos2::new(c.x - r, top),
+        Pos2::new(c.x + r, top),
+        Pos2::new(c.x + r * 0.22, mid),
+        Pos2::new(c.x + r * 0.22, c.y + r * 0.95),
+        Pos2::new(c.x - r * 0.22, c.y + r * 0.65),
+        Pos2::new(c.x - r * 0.22, mid),
+    ];
+    p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
+impl Table {
+    /// Column header text.
+    pub fn label(&self, c: usize) -> &'static str {
+        if c == 0 {
+            self.player_label
+        } else {
+            COLUMNS[c]
+        }
+    }
+
+    pub fn any_filter(&self) -> bool {
+        self.f.values.iter().any(Option::is_some) || self.f.dates.is_some() || self.f.ranges.iter().any(Option::is_some)
+    }
+
+    pub fn passes(&self, r: &impl BattleRow) -> bool {
+        for (c, allowed) in self.f.values.iter().enumerate() {
+            if let Some(set) = allowed {
+                if !set.contains(&cell(r, c)) {
+                    return false;
+                }
+            }
+        }
+        if let Some((a, b)) = self.f.dates {
+            match day_of(r.date()) {
+                Some(d) if d >= a && d <= b => {}
+                _ => return false,
+            }
+        }
+        for c in NUM_FIRST..=NUM_LAST {
+            if let Some((lo, hi)) = self.f.ranges[c] {
+                let v = num(r, c).max(0);
+                if v < lo || v > hi {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    pub fn is_shown(&self, c: usize) -> bool {
+        self.shown.get(c).copied().unwrap_or_else(|| DEFAULT_SHOWN.contains(&c))
+    }
+
+    fn set_shown(&mut self, c: usize, on: bool) {
+        let all: Vec<bool> = (0..NCOLS).map(|i| self.is_shown(i)).collect();
+        self.shown = all;
+        self.shown[c] = on;
+    }
+
+    /// Names of the shown columns (saved in the settings; empty = the defaults).
+    pub fn shown_names(&self) -> Vec<String> {
+        if self.shown.is_empty() {
+            return Vec::new();
+        }
+        (0..NCOLS).filter(|&c| self.is_shown(c)).map(|c| COLUMNS[c].to_string()).collect()
+    }
+
+    pub fn set_shown_names(&mut self, names: &[String]) {
+        self.shown = if names.is_empty() { Vec::new() } else { COLUMNS.iter().map(|c| names.iter().any(|n| n == c)).collect() };
+    }
+
+    fn filter_by_value(&mut self, col: usize, value: String) {
+        match col {
+            DATE => {
+                if let Some(d) = day_of(&value) {
+                    self.f.dates = Some((d, d));
+                }
+            }
+            c if is_num(c) => {
+                if let Ok(v) = value.parse::<i64>() {
+                    self.f.ranges[c] = Some((v, v));
+                }
+            }
+            _ => self.f.values[col] = Some(BTreeSet::from([value])),
+        }
+    }
+
+    fn clear(&mut self, col: usize) {
+        match col {
+            DATE => self.f.dates = None,
+            c if is_num(c) => self.f.ranges[c] = None,
+            _ => self.f.values[col] = None,
+        }
+    }
+
+    fn is_filtered(&self, col: usize) -> bool {
+        match col {
+            DATE => self.f.dates.is_some(),
+            c if is_num(c) => self.f.ranges[c].is_some(),
+            _ => self.f.values[col].is_some(),
+        }
+    }
+
+    /// The table. `menu` adds the caller's own items to a row's right-click menu: (ui, row index,
+    /// indices of the rows shown) -> an action.
+    pub fn show<T: BattleRow, X>(
+        &mut self,
+        ui: &mut egui::Ui,
+        rows: &[T],
+        selected: &mut Option<usize>,
+        sort: (usize, bool),
+        icons: &theme::IconTextures,
+        mut menu: impl FnMut(&mut egui::Ui, usize, &[usize]) -> Option<X>,
+    ) -> Action<X> {
+        let mut action = Action::None;
+        let visible: Vec<usize> = (0..rows.len()).filter(|&i| self.passes(&rows[i])).collect();
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{} of {} {}", visible.len(), rows.len(), self.noun)).color(theme::MUTED));
+            ui.menu_button("Columns", |ui| {
+                ui.label(RichText::new("Click to show or hide").small().color(theme::MUTED));
+                // Chips: a filled, outlined box when shown, a plain one when hidden.
+                egui::Grid::new("column_chips").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
+                    for c in 0..NCOLS {
+                        let on = self.is_shown(c);
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(130.0, 26.0), Sense::click());
+                        let p = ui.painter();
+                        let (fill, stroke, text) = if on {
+                            (theme::ACCENT.gamma_multiply(0.35), Stroke::new(1.5, theme::ACCENT), theme::TEXT)
+                        } else if resp.hovered() {
+                            (theme::CARD_HOVER, Stroke::new(1.0, Color32::from_gray(80)), Color32::from_gray(190))
+                        } else {
+                            (Color32::from_gray(30), Stroke::new(1.0, Color32::from_gray(55)), theme::MUTED)
+                        };
+                        p.rect(r, 5.0, fill, stroke, egui::StrokeKind::Inside);
+                        let ic = col_icon(c);
+                        theme::stat_icon_flat(p, icons, ic, Pos2::new(r.left() + 15.0, r.center().y), 13.0, if on { theme::stat_color(ic) } else { theme::stat_color(ic).gamma_multiply(0.45) });
+                        p.text(Pos2::new(r.left() + 28.0, r.center().y), egui::Align2::LEFT_CENTER, self.label(c), egui::FontId::proportional(13.0), text);
+                        if resp.clicked() {
+                            self.set_shown(c, !on);
+                        }
+                        if c % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.button("Reset to default").clicked() {
+                    self.shown.clear();
+                }
+            });
+            if self.any_filter() && ui.small_button("Clear filters").clicked() {
+                self.f = Filters { cal_month: self.f.cal_month, ..Default::default() };
+            }
+        });
+
+        let cols: Vec<usize> = (0..NCOLS).filter(|&c| self.is_shown(c)).collect();
+        // Each column at least as wide as its header on one line: icon, name, sort arrow, funnel.
+        let header_font = egui::FontId::proportional(14.0);
+        let widths: Vec<f32> = (0..NCOLS)
+            .map(|c| {
+                let text = ui.painter().layout_no_wrap(format!("     {} \u{2B07}", self.label(c)), header_font.clone(), Color32::WHITE).size().x;
+                WIDTHS[c].max(text + 44.0)
+            })
+            .collect();
+        let total_w: f32 = cols.iter().map(|&c| widths[c]).sum::<f32>().max(100.0);
+        egui::ScrollArea::horizontal().auto_shrink([false, !self.scroll_rows]).show(ui, |ui| {
+            ui.set_min_width(total_w);
+            // Header: one cell per column at exactly the column's position; click = sort,
+            // funnel = filter popup.
+            let (hrect, _) = ui.allocate_exact_size(Vec2::new(total_w, 28.0), Sense::hover());
+            let mut x = hrect.left();
+            for &c in &cols {
+                let name = self.label(c);
+                let cell_rect = Rect::from_min_size(Pos2::new(x, hrect.top()), Vec2::new(widths[c], hrect.height()));
+                x += widths[c];
+                let funnel_rect = Rect::from_center_size(Pos2::new(cell_rect.right() - 14.0, cell_rect.center().y), Vec2::splat(20.0));
+                let label_rect = Rect::from_min_max(cell_rect.min, Pos2::new(funnel_rect.left() - 2.0, cell_rect.max.y));
+                let active = sort.0 == c;
+                let arrow = if !active { "" } else if sort.1 { " \u{2B07}" } else { " \u{2B06}" };
+                let label = egui::Button::selectable(active, RichText::new(format!("     {name}{arrow}")).strong()).wrap_mode(egui::TextWrapMode::Extend);
+                let resp = ui.put(label_rect, label).on_hover_text("Sort");
+                let icon_x = resp.rect.center().x - ui.painter().layout_no_wrap(format!("     {name}{arrow}"), egui::FontId::proportional(14.0), Color32::WHITE).size().x / 2.0 + 8.0;
+                theme::stat_icon_flat(ui.painter(), icons, col_icon(c), Pos2::new(icon_x, resp.rect.center().y), 13.0, theme::stat_color(col_icon(c)));
+                if resp.clicked() {
+                    action = Action::Sort(c, if active { !sort.1 } else { c == DATE || is_num(c) });
+                }
+                let resp = ui.interact(funnel_rect, ui.scope_id().with(("filter", c)), Sense::click()).on_hover_text("Filter");
+                let color = if self.is_filtered(c) {
+                    theme::ACCENT
+                } else if resp.hovered() {
+                    theme::TEXT
+                } else {
+                    theme::MUTED
+                };
+                funnel(ui.painter(), funnel_rect.center(), 6.0, color);
+                let popup_id = ui.scope_id().with(("filter_popup", c));
+                if resp.clicked() && !egui::Popup::is_id_open(ui.ctx(), popup_id) {
+                    self.f.focus_search = Some(c);
+                }
+                egui::Popup::from_toggle_button_response(&resp)
+                    .id(popup_id)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.filter_popup(ui, c, rows));
+            }
+            ui.separator();
+
+            let pointer = ui.ctx().pointer_hover_pos();
+            let scroll_rows = self.scroll_rows;
+            let mut body = |ui: &mut egui::Ui, range: std::ops::Range<usize>| {
+                for vi in range {
+                    let idx = visible[vi];
+                    let info = &rows[idx];
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, ROW_H), Sense::click());
+                    let resp = if self.click_opens { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+                    let hovered = resp.hovered();
+                    let is_sel = *selected == Some(idx);
+                    let p = ui.painter();
+                    let bg = if is_sel {
+                        theme::ACCENT.gamma_multiply(0.28)
+                    } else if hovered {
+                        theme::CARD_HOVER
+                    } else if vi % 2 == 1 {
+                        Color32::from_rgb(22, 26, 33)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let tint = result_tint(info.outcome());
+                    if let Some(tint) = tint {
+                        p.rect_filled(rect, 4.0, tint);
+                    }
+                    if is_sel || hovered || tint.is_none() {
+                        p.rect_filled(rect, 4.0, bg);
+                    }
+                    let mut x = rect.left();
+                    let mut hovered_col = None;
+                    for &c in &cols {
+                        let cr = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(widths[c], ROW_H));
+                        if hovered && pointer.map(|pt| cr.contains(pt)).unwrap_or(false) {
+                            hovered_col = Some(c);
+                            p.rect_filled(cr.shrink(1.0), 4.0, Color32::from_white_alpha(14));
+                            p.rect_stroke(cr.shrink(1.0), 4.0, Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.5)), egui::StrokeKind::Middle);
+                        }
+                        let text = cell(info, c);
+                        let color = match (c, info.outcome()) {
+                            (RESULT, Some(1)) => Color32::from_rgb(150, 235, 150),
+                            (RESULT, Some(0)) => Color32::from_rgb(245, 140, 140),
+                            _ if is_sel => theme::TEXT,
+                            _ => Color32::from_gray(205),
+                        };
+                        let galley = p.layout_no_wrap(text, egui::FontId::proportional(13.5), color);
+                        let clip = p.with_clip_rect(cr.shrink2(Vec2::new(6.0, 0.0)));
+                        clip.galley(Pos2::new(cr.left() + 8.0, cr.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
+                        x += widths[c];
+                    }
+                    if resp.clicked() {
+                        *selected = Some(idx);
+                        if self.click_opens {
+                            action = Action::Open(idx);
+                        }
+                    }
+                    if resp.double_clicked() {
+                        action = Action::Open(idx);
+                    }
+                    if resp.secondary_clicked() {
+                        self.menu_col = hovered_col.unwrap_or(0);
+                    }
+                    let col = self.menu_col;
+                    resp.context_menu(|ui| {
+                        *selected = Some(idx);
+                        let value = cell(info, col);
+                        let short: String = value.chars().take(32).collect();
+                        let name = self.label(col);
+                        if ui.button(format!("Filter by {name} = {short}")).clicked() {
+                            self.filter_by_value(col, value.clone());
+                            ui.close();
+                        }
+                        if self.is_filtered(col) && ui.button(format!("Clear {name} filter")).clicked() {
+                            self.clear(col);
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button(format!("Sort by {name} \u{2B06}")).clicked() {
+                            action = Action::Sort(col, false);
+                            ui.close();
+                        }
+                        if ui.button(format!("Sort by {name} \u{2B07}")).clicked() {
+                            action = Action::Sort(col, true);
+                            ui.close();
+                        }
+                        ui.separator();
+                        if let Some(x) = menu(ui, idx, &visible) {
+                            action = Action::Other(x);
+                            ui.close();
+                        }
+                    });
+                }
+            };
+            if scroll_rows {
+                // Virtualised: only the rows in view are laid out.
+                egui::ScrollArea::vertical().auto_shrink([false; 2]).show_rows(ui, ROW_H, visible.len(), |ui, range| body(ui, range));
+            } else {
+                body(ui, 0..visible.len());
+            }
+        });
+        action
+    }
+
+    fn filter_popup<T: BattleRow>(&mut self, ui: &mut egui::Ui, c: usize, rows: &[T]) {
+        ui.set_min_width(240.0);
+        match c {
+            DATE => self.date_filter(ui, rows),
+            c if is_num(c) => self.range_filter(ui, c, rows),
+            _ => self.value_filter(ui, c, rows),
+        }
+        ui.separator();
+        if ui.button("Clear").clicked() {
+            self.clear(c);
+        }
+    }
+
+    fn value_filter<T: BattleRow>(&mut self, ui: &mut egui::Ui, c: usize, rows: &[T]) {
+        let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for r in rows {
+            *counts.entry(cell(r, c)).or_default() += 1;
+        }
+        let f = &mut self.f;
+        let search = ui.add(egui::TextEdit::singleline(&mut f.search[c]).hint_text("Type to search"));
+        if f.focus_search == Some(c) {
+            search.request_focus();
+            f.focus_search = None;
+        }
+        ui.horizontal(|ui| {
+            if ui.small_button("All").clicked() {
+                f.values[c] = None;
+            }
+            if ui.small_button("None").clicked() {
+                f.values[c] = Some(BTreeSet::new());
+            }
+        });
+        let q = f.search[c].to_lowercase();
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for (v, n) in &counts {
+                if !q.is_empty() && !v.to_lowercase().contains(&q) {
+                    continue;
+                }
+                let mut on = f.values[c].as_ref().map(|s| s.contains(v)).unwrap_or(true);
+                if ui.checkbox(&mut on, format!("{}  ({n})", if v.is_empty() { "(empty)" } else { v })).changed() {
+                    match &mut f.values[c] {
+                        // Everything shown: a click means "only this one".
+                        None => f.values[c] = Some(BTreeSet::from([v.clone()])),
+                        Some(set) => {
+                            if on {
+                                set.insert(v.clone());
+                            } else {
+                                set.remove(v);
+                            }
+                            // Nothing or everything ticked = no filter.
+                            if set.is_empty() || set.len() == counts.len() {
+                                f.values[c] = None;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn range_filter<T: BattleRow>(&mut self, ui: &mut egui::Ui, c: usize, rows: &[T]) {
+        let max_dmg = rows.iter().map(|r| num(r, c)).max().unwrap_or(0).max(1);
+        let (mut lo, mut hi) = self.f.ranges[c].unwrap_or((0, max_dmg));
+        // Two-handle range slider.
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(220.0), 26.0), Sense::click_and_drag());
+        let to_x = |v: i64| rect.left() + 8.0 + (v as f32 / max_dmg as f32) * (rect.width() - 16.0);
+        let to_v = |x: f32| (((x - rect.left() - 8.0) / (rect.width() - 16.0)).clamp(0.0, 1.0) * max_dmg as f32).round() as i64;
+        let p = ui.painter();
+        let y = rect.center().y;
+        p.line_segment([Pos2::new(rect.left() + 8.0, y), Pos2::new(rect.right() - 8.0, y)], Stroke::new(4.0_f32, theme::BG));
+        p.line_segment([Pos2::new(to_x(lo), y), Pos2::new(to_x(hi), y)], Stroke::new(4.0_f32, theme::ACCENT));
+        for v in [lo, hi] {
+            p.circle(Pos2::new(to_x(v), y), 7.0, theme::TEXT, Stroke::new(2.0_f32, theme::ACCENT));
+        }
+        if let Some(pt) = resp.interact_pointer_pos() {
+            if resp.dragged() || resp.clicked() {
+                let v = to_v(pt.x);
+                if (pt.x - to_x(lo)).abs() <= (pt.x - to_x(hi)).abs() {
+                    lo = v.min(hi);
+                } else {
+                    hi = v.max(lo);
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Min");
+            ui.add(egui::DragValue::new(&mut lo).range(0..=hi).speed(10.0));
+            ui.label("Max");
+            ui.add(egui::DragValue::new(&mut hi).range(lo..=max_dmg.max(lo)).speed(10.0));
+        });
+        self.f.ranges[c] = if lo == 0 && hi == max_dmg { None } else { Some((lo, hi)) };
+    }
+
+    fn date_filter<T: BattleRow>(&mut self, ui: &mut egui::Ui, rows: &[T]) {
+        let days: BTreeSet<Day> = rows.iter().filter_map(|r| day_of(r.date())).collect();
+        let latest = days.iter().next_back().copied().unwrap_or((2026, 1, 1));
+        let f = &mut self.f;
+        let (mut y, mut m) = f.cal_month.unwrap_or((latest.0, latest.1));
+        ui.horizontal(|ui| {
+            if ui.small_button("<").clicked() {
+                if m == 1 {
+                    m = 12;
+                    y -= 1;
+                } else {
+                    m -= 1;
+                }
+            }
+            const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+            ui.label(RichText::new(format!("{} {y}", MONTHS[(m - 1) as usize])).strong());
+            if ui.small_button(">").clicked() {
+                if m == 12 {
+                    m = 1;
+                    y += 1;
+                } else {
+                    m += 1;
+                }
+            }
+        });
+        f.cal_month = Some((y, m));
+        let cell_sz = 30.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(cell_sz * 7.0, cell_sz * 7.0), Sense::hover());
+        let p = ui.painter();
+        for (i, wd) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
+            p.text(Pos2::new(rect.left() + (i as f32 + 0.5) * cell_sz, rect.top() + cell_sz * 0.5), egui::Align2::CENTER_CENTER, *wd, egui::FontId::proportional(11.0), theme::MUTED);
+        }
+        let first = weekday(y, m, 1);
+        let pointer_down = ui.input(|i| i.pointer.primary_down());
+        let mut released = false;
+        for d in 1..=days_in_month(y, m) {
+            let slot = first + d - 1;
+            let r = Rect::from_min_size(Pos2::new(rect.left() + (slot % 7) as f32 * cell_sz, rect.top() + (1 + slot / 7) as f32 * cell_sz), Vec2::splat(cell_sz)).shrink(2.0);
+            let day = (y, m, d);
+            let resp = ui.interact(r, ui.scope_id().with(("day", y, m, d)), Sense::click_and_drag());
+            if resp.drag_started() || (resp.is_pointer_button_down_on() && f.cal_drag.is_none()) {
+                f.cal_drag = Some(day);
+                f.dates = Some((day, day));
+            }
+            if let Some(start) = f.cal_drag {
+                if pointer_down && ui.rect_contains_pointer(r) {
+                    f.dates = Some((start.min(day), start.max(day)));
+                }
+            }
+            if resp.drag_stopped() || resp.clicked() {
+                released = true;
+            }
+            let in_range = f.dates.map(|(a, b)| day >= a && day <= b).unwrap_or(false);
+            let has = days.contains(&day);
+            let p = ui.painter();
+            if in_range {
+                p.rect_filled(r, 6.0, theme::ACCENT.gamma_multiply(0.55));
+            } else if resp.hovered() {
+                p.rect_filled(r, 6.0, theme::CARD_HOVER);
+            }
+            p.text(r.center(), egui::Align2::CENTER_CENTER, d.to_string(), egui::FontId::proportional(12.5), if has { theme::TEXT } else { Color32::from_gray(90) });
+            if has {
+                p.circle_filled(Pos2::new(r.center().x, r.bottom() - 3.0), 1.8, theme::ACCENT);
+            }
+        }
+        if released || !pointer_down {
+            f.cal_drag = None;
+        }
+        if let Some((a, b)) = f.dates {
+            ui.label(RichText::new(if a == b { format!("{:02}.{:02}.{}", a.2, a.1, a.0) } else { format!("{:02}.{:02}.{} – {:02}.{:02}.{}", a.2, a.1, a.0, b.2, b.1, b.0) }).color(theme::MUTED));
+        }
+        ui.label(RichText::new("Click a day, or drag across days for a range").size(11.0).color(theme::MUTED));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use livereplay_api::BattleInfo;
+
+    #[test]
+    fn cells_sort_and_filters() {
+        let b = |date: &str, outcome: Option<u8>, damage: i64, stats: Vec<i64>| BattleInfo { player: "Me".into(), date: date.into(), outcome, damage, stats, ..Default::default() };
+        let mut rows = vec![
+            b("01.02.2026 10:00:00", Some(1), 1500, vec![300, -1, 2, 0, 0, 0, 0, 0, 0, 0, 305]),
+            b("02.02.2026 10:00:00", None, -1, vec![]),
+            b("31.01.2026 10:00:00", Some(0), 800, vec![]),
+        ];
+        // Unknown is "-", never 0.
+        assert_eq!((cell(&rows[1], 5), cell(&rows[1], 6), cell(&rows[1], 7)), ("-".into(), "-".into(), "-".into()));
+        assert_eq!((cell(&rows[0], 5), cell(&rows[0], 7), cell(&rows[0], 8), cell(&rows[0], 17)), ("Win".into(), "300".into(), "-".into(), "5:05".into()));
+        sort(&mut rows, (DATE, true));
+        assert_eq!(rows[0].date, "02.02.2026 10:00:00");
+        sort(&mut rows, (6, true));
+        assert_eq!(rows[0].damage, 1500);
+        let mut t = Table::default();
+        t.filter_by_value(5, "Loss".into());
+        assert_eq!(rows.iter().filter(|r| t.passes(*r)).count(), 1);
+        t.clear(5);
+        t.filter_by_value(DATE, "01.02.2026 10:00:00".into());
+        assert_eq!(rows.iter().filter(|r| t.passes(*r)).count(), 1);
+        // Several uploaders: all names in the names column.
+        let g = BattleInfo { player: "a".into(), uploaders: vec!["a".into(), "b".into()], interrupted: true, mode: "Random".into(), ..Default::default() };
+        assert_eq!((cell(&g, 0), cell(&g, 3)), ("a, b".into(), "Random (interrupted)".into()));
+        assert_eq!(result_tint(Some(2)).is_some(), true);
+        assert!(result_tint(None).is_none());
+    }
+}

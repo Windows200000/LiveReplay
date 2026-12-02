@@ -9,6 +9,7 @@ use livereplay::gamedata::dds;
 use livereplay::net::{decode_pack, IconPack, MapPack};
 use livereplay::replay::battle::Battle;
 use livereplay::replay::wire;
+use livereplay::viewer::battle_table::{self, Table};
 use livereplay::viewer::minimap2d::Minimap2D;
 use livereplay::viewer::player::{Assets, Load3D, Loaded, Msg, ReplayViewer, Request3D};
 use livereplay::viewer::view3d::Scene3D;
@@ -17,6 +18,8 @@ use livereplay_api::*;
 use crate::fetch::{self, Reply};
 
 const CODES_KEY: &str = "livereplay.codes";
+/// The battle list's chosen columns (comma-separated names; missing = the defaults).
+const COLUMNS_KEY: &str = "livereplay.columns";
 /// Live battles: how often new data is fetched (only what is new: small), and the live list
 /// refreshed. Fetching often keeps the delay the viewer needs (see `live_pace`) small.
 const POLL_SECS: f64 = 1.0;
@@ -268,6 +271,10 @@ pub struct WebApp {
     list_error: Option<String>,
     player: String,
     page: usize,
+    /// The battle list (shared with the desktop replay list): filters and sorting work on the
+    /// page loaded; the column choice is kept in local storage.
+    table: Table,
+    sort: (usize, bool),
     /// Player filter edited: reload when typing pauses.
     filter_changed_at: Option<f64>,
     icons: Option<Arc<IconPack>>,
@@ -325,6 +332,17 @@ impl WebApp {
             list_error: None,
             player: String::new(),
             page: 0,
+            table: {
+                let mut t = Table::default();
+                (t.player_label, t.noun, t.click_opens, t.scroll_rows) = ("Uploaders", "battles on this page", true, false);
+                let names: Vec<String> = storage()
+                    .and_then(|s| s.get_item(COLUMNS_KEY).ok().flatten())
+                    .map(|v| v.split(',').filter(|n| !n.is_empty()).map(String::from).collect())
+                    .unwrap_or_default();
+                t.set_shown_names(&names);
+                t
+            },
+            sort: (battle_table::DATE, true),
             filter_changed_at: None,
             icons: None,
             icons_state: 0,
@@ -464,7 +482,8 @@ impl WebApp {
             Ev::List(r) => {
                 self.list_loading = false;
                 match r {
-                    Ok(l) => {
+                    Ok(mut l) => {
+                        battle_table::sort(&mut l.battles, self.sort);
                         // A battle shown as live that is in the list now has ended: the live
                         // list is out of date.
                         if l.battles.iter().any(|b| self.live.iter().any(|x| x.id == b.id)) {
@@ -680,6 +699,8 @@ impl WebApp {
             }
         }
         let mut open: Option<String> = None;
+        let mut sort_to: Option<(usize, bool)> = None;
+        let columns_before = self.table.shown_names();
         egui::Panel::top("web_top").show(ui, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -794,31 +815,24 @@ impl WebApp {
                 if list.battles.is_empty() {
                     ui.label(RichText::new("No battles uploaded yet.").color(Color32::from_gray(150)));
                 }
-                const COLS: [(&str, f32); 6] = [("Date", 130.0), ("Player", 150.0), ("Tank", 150.0), ("Map", 130.0), ("Mode", 170.0), ("Damage", 70.0)];
-                let row_h = 24.0;
-                let (head, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::hover());
-                let mut x = head.left() + 6.0;
-                for (name, w) in COLS {
-                    ui.painter().text(egui::pos2(x, head.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), Color32::from_gray(150));
-                    x += w;
-                }
-                for b in &list.battles {
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(rect, 3.0, Color32::from_white_alpha(14));
+                // The desktop's table: filters per column (on this page), sorting, result colours,
+                // column chooser; flat vector icons (no game textures on the website).
+                let battles = &list.battles;
+                let mut selected = None;
+                let icons = livereplay::viewer::theme::IconTextures::default();
+                let action = self.table.show(ui, battles, &mut selected, self.sort, &icons, |ui, idx, _| {
+                    let id = battles[idx].id.clone();
+                    if ui.button("Copy link").clicked() {
+                        ui.ctx().copy_text(format!("{}/b/{id}", origin()));
+                        ui.close();
                     }
-                    let date = b.date.get(..16).unwrap_or(&b.date).to_string();
-                    let mode = if b.interrupted { format!("{} (interrupted)", b.mode) } else { b.mode.clone() };
-                    let cells = [date, names(b), b.tank.clone(), b.map_display.clone(), mode, if b.damage < 0 { "-".into() } else { b.damage.to_string() }];
-                    let mut x = rect.left() + 6.0;
-                    for ((_, w), c) in COLS.iter().zip(cells) {
-                        let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + w - 8.0, rect.bottom()));
-                        ui.painter().with_clip_rect(clip).text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, c, egui::FontId::proportional(14.0), Color32::from_gray(225));
-                        x += w;
-                    }
-                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        open = Some(b.id.clone());
-                    }
+                    ui.button("Open battle").clicked().then_some(id)
+                });
+                match action {
+                    battle_table::Action::Open(i) => open = battles.get(i).map(|b| b.id.clone()),
+                    battle_table::Action::Other(id) => open = Some(id),
+                    battle_table::Action::Sort(c, desc) => sort_to = Some((c, desc)),
+                    battle_table::Action::None => {}
                 }
                 let pages = list.total.div_ceil(list.per_page.max(1)).max(1);
                 ui.add_space(8.0);
@@ -835,6 +849,18 @@ impl WebApp {
                 });
             });
         });
+        if let Some(s) = sort_to {
+            self.sort = s;
+            if let Some(l) = self.list.as_mut() {
+                battle_table::sort(&mut l.battles, s);
+            }
+        }
+        let columns_now = self.table.shown_names();
+        if columns_now != columns_before {
+            if let Some(s) = storage() {
+                let _ = if columns_now.is_empty() { s.remove_item(COLUMNS_KEY) } else { s.set_item(COLUMNS_KEY, &columns_now.join(",")) };
+            }
+        }
         if let Some(id) = open {
             let path = format!("/b/{id}");
             go(&path);
@@ -981,9 +1007,5 @@ impl eframe::App for WebApp {
 
 /// The player(s) of a battle in a list: everyone who uploaded it.
 fn names(b: &BattleInfo) -> String {
-    if b.uploaders.len() > 1 {
-        b.uploaders.join(", ")
-    } else {
-        b.player.clone()
-    }
+    battle_table::BattleRow::player(b).into_owned()
 }

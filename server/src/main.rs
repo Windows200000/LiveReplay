@@ -1701,6 +1701,8 @@ fn new_battle(app: &App, rq: &mut Request, v: Visitor) -> Reply {
         file_name: nb.file_name,
         live: nb.live,
         damage: -1,
+        outcome: None,
+        stats: Vec::new(),
         size: 0,
         gen: 1,
         updated: now(),
@@ -1819,12 +1821,27 @@ fn frames(app: &App, rq: &mut Request, v: Visitor, id: &str, q: &str) -> Reply {
     if let Some(d) = query(q, "damage").and_then(|d| d.parse::<i64>().ok()) {
         Arc::make_mut(&mut s.info).damage = d.clamp(-1, 1_000_000);
     }
+    if let Some(o) = query(q, "outcome") {
+        Arc::make_mut(&mut s.info).outcome = o.parse::<u8>().ok().filter(|o| *o <= 2);
+    }
+    if let Some(st) = query(q, "stats") {
+        Arc::make_mut(&mut s.info).stats = parse_stats(&st);
+    }
     let s = s.clone();
     if listed_change {
         st.epoch += 1;
     }
     app.save_battle(&s);
     Reply::json(&s.info)
+}
+
+/// `stats=a,b,c`: the uploader's result numbers (bounded: at most `MAX_STATS`, each -1..=MAX_STAT_VALUE,
+/// anything unreadable = -1 unknown).
+fn parse_stats(s: &str) -> Vec<i64> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    s.split(',').take(MAX_STATS).map(|v| v.trim().parse::<i64>().map_or(-1, |v| v.clamp(-1, MAX_STAT_VALUE))).collect()
 }
 
 fn data(app: &App, rq: &mut Request, v: Visitor, id: &str, q: &str) -> Reply {
@@ -2108,6 +2125,13 @@ mod tests {
     fn stored(id: &str, owner: &str, map: &str, tanks: &[i32], size: u64, created: u64) -> Stored {
         let info = Arc::new(BattleInfo { id: id.into(), player: "p".into(), map: map.into(), size, live: true, ..Default::default() });
         Stored { info, owner: owner.into(), created, vehicle_ids: tanks.to_vec(), players: vec![], arena_id: 0, allies: vec![], deleted: 0 }
+    }
+
+    #[test]
+    fn stats_are_bounded() {
+        assert_eq!(parse_stats(""), Vec::<i64>::new());
+        assert_eq!(parse_stats("5,-7,x,99999999999"), vec![5, -1, -1, MAX_STAT_VALUE]);
+        assert_eq!(parse_stats(&vec!["1"; 40].join(",")).len(), MAX_STATS);
     }
 
     #[test]
