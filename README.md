@@ -197,15 +197,23 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
 - R12 (user): "Check for updates" button in Settings (says "newest version", or offers "Update to X and restart");
   the update notice's button is now "Update and restart" too (download, check, restart into it). Automatic installs
   still only restart by themselves while the app is in the tray and nothing is uploading. Status: done in code.
-- R9 (research for R2/R8): decode the game's cached results without learning, from the game's own scripts. Found
-  (tomato.gg mod research): `res/scripts/common/battle_results/*` in `scripts.pkg` define the field lists
-  (name, type, default, packer, aggFunc, entry type) per game mode, and every packed list starts with a CRC32 of that
-  layout (`DictPacker.checksum`), so a layout read from the game files can be checked against the `.dat`. The files are
-  Python 2 bytecode, so this needs a small .pyc constant reader. Also found: the game itself never adds results to a
-  replay left early; the OpenWG "battle results replays" mod (shipped with the tomato.gg mod) asks the server for them
-  (`battleResultsCache.get`) and appends them as an extra replay block. Status: open.
 
 ### Done
+- R9 (research for R2/R8): decode the game's cached results without learning, from the game's own scripts.
+  `res/scripts/common/battle_results/*` in `scripts.pkg` define the field lists (name, type, default, packer,
+  aggFunc, entry type) per game mode, and every packed list starts with a CRC32 of its layout (`DictPacker.checksum`).
+  Done: `src/gamedata/battle_layouts.rs` reads those Python 2.7 `.pyc` files (marshal reader + symbolic evaluation of
+  the module-level bytecode), builds every layout per mode (with/without battle pass) and entry type, and recomputes
+  the checksum with Python 2's `str()` formatting; computed once per game version and cached as
+  `battle-layouts-<version>.json` in the settings folder. Cached results are named by these layouts first (also the
+  defaults of empty entries), learned layouts only as fallback; `--results-info` lists them. On the dev PC (2.4.2.1):
+  24 layouts, all identical to the Python prototype; 135 of 140 archived `.dat` files decodable (the other 5 are
+  from older game versions); against the 135 replays of the same battles with results, 273,446 values compared, the
+  only difference is `accountCompDescr` (the replay has it empty). Packer-specific unpacking (DeltaPacker etc.) is not
+  applied; in the shared definitions packers only occur in personal (`*_SELF`) and server-only fields, which the
+  decoded sections (common, players, vehicles) don't contain. Also found: the game itself never adds results to a
+  replay left early; the OpenWG "battle results replays" mod (shipped with the tomato.gg mod) asks the server for them
+  (`battleResultsCache.get`) and appends them as an extra replay block.
 - R1 (user): display-setting sliders wrap correctly at every UI scale, never cut off: label + slider move to the next
   row together (the check used the row's full width in a wrapping layout instead of what is left of the row, so
   later rows overflowed and the panel grew past the window); the UI scale row wraps too. Checked with
