@@ -31,6 +31,9 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
+/// The licences of the libraries in LiveReplay (app, web viewer and server).
+const LICENCES: &str = include_str!("../../THIRD_PARTY_LICENSES.md");
+
 mod admin;
 mod assets;
 mod guard;
@@ -1185,6 +1188,7 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
         (Method::Post, ["api", "battles"]) => new_battle(app, rq, v),
         (Method::Get, ["privacy"]) => Reply::html(privacy::page()),
         (Method::Get, ["legal"]) => Reply::html(privacy::legal()),
+        (Method::Get, ["licences"] | ["licenses"]) => Reply { status: 200, body: Body::Bytes(Arc::from(LICENCES.as_bytes())), ctype: "text/plain; charset=utf-8", headers: vec![], compress: true },
         (Method::Get, ["api", "info"]) => Reply::json(&ServerInfo { contact: contact(), wg_login: wg::app_id().is_some(), wg_required: wg::required() }),
         (Method::Post, ["api", "auth", "wg", "start"]) => wg_start(app, rq, v, q),
         (Method::Get, ["api", "auth", "wg", "callback"]) => wg_callback(app, v, q),

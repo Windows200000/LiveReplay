@@ -800,6 +800,18 @@ impl Worker {
         }
         let Ok(mine) = my_battles(&self.cfg.upload_key) else { return };
         let local = super::library::cached();
+        // Battles that have data but no result yet on the server (uploaded before results were
+        // sent): only the result numbers are sent, no new upload.
+        let mut added = 0;
+        for (id, e) in result_matches(&mine, &local) {
+            let q = format!("/api/battles/{id}/frames?finish=1{}", result_query(Some(e)));
+            if post_bytes(&self.cfg.upload_key, &q, &[]).is_ok() {
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.say(format!("Added win/loss and stats to {added} battles on the server"));
+        }
         let todo = resync_matches(&mine, &local);
         if todo.is_empty() {
             return;
@@ -881,6 +893,19 @@ pub fn find_battle_link(key: &str, e: &super::library::ReplayEntry) -> Option<St
     let b = mine.iter().find(|b| b.player.eq_ignore_ascii_case(&e.player_name) && b.map_display == e.map && b.tank == e.tank && date_secs(&b.date).is_some_and(|u| (u - t).abs() <= 180))?;
     remember(&file_name(Path::new(&e.path)), &b.id);
     Some(battle_link(&b.id))
+}
+
+/// Battles on the server with damage but no result (win/loss, stats), matched with the replays
+/// here that have them (same player, map, tank, start within 3 minutes).
+fn result_matches<'a>(mine: &[BattleInfo], local: &'a [super::library::ReplayEntry]) -> Vec<(String, &'a super::library::ReplayEntry)> {
+    let mut out = Vec::new();
+    for b in mine.iter().filter(|b| !b.live && b.damage > 0 && b.outcome.is_none()) {
+        let Some(t) = date_secs(&b.date) else { continue };
+        if let Some(e) = local.iter().filter(|e| e.outcome.is_some() && e.player_name.eq_ignore_ascii_case(&b.player) && e.map == b.map_display && e.tank == b.tank).find(|e| date_secs(&e.date).is_some_and(|u| (u - t).abs() <= 180)) {
+            out.push((b.id.clone(), e));
+        }
+    }
+    out
 }
 
 fn file_name(p: &Path) -> String {

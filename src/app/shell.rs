@@ -50,6 +50,8 @@ pub struct App {
     gate: Gate,
     /// The open replay's web link, looked up on the server (it wasn't in this PC's upload list).
     share_rx: Option<mpsc::Receiver<String>>,
+    /// The open-source licences window is open.
+    licences_open: bool,
     /// The stats card's icons for the replay list's columns (from the game files, loaded once).
     list_icons: crate::viewer::theme::IconTextures,
     list_icons_rx: Option<mpsc::Receiver<Vec<(crate::viewer::theme::Icon, crate::gamedata::dds::Image)>>>,
@@ -127,6 +129,7 @@ impl Default for App {
             // Every start until this PC's player name is proven with Wargaming.
             gate: Gate::start(cfg.upload_key.clone()),
             share_rx: None,
+            licences_open: false,
             list_icons: Default::default(),
             list_icons_rx: {
                 let (tx, rx) = mpsc::channel();
@@ -622,142 +625,38 @@ impl App {
         }
     }
 
+    /// The third-party licences, built into the app (THIRD_PARTY_LICENSES.md).
+    fn licences_window(&mut self, ctx: &egui::Context) {
+        if !self.licences_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Open-source licences").open(&mut open).default_size([640.0, 520.0]).show(ctx, |ui| {
+            // Large (thousands of lines): only the lines in view are laid out.
+            static LINES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+            let lines = LINES.get_or_init(|| crate::LICENCES.lines().collect());
+            let font = egui::FontId::monospace(11.0);
+            let row_h = ui.fonts_mut(|f| f.row_height(&font));
+            egui::ScrollArea::both().auto_shrink([false, false]).show_rows(ui, row_h, lines.len(), |ui, range| {
+                for l in &lines[range] {
+                    ui.label(RichText::new(*l).font(font.clone()));
+                }
+            });
+        });
+        self.licences_open = open;
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         let Some(draft) = &mut self.editing else { return };
         let mut open = true;
         // A folder field is applied when it is left (not at every key press: a rescan each time).
         let mut typing = false;
-        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            egui::Grid::new("settings_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("Game folder");
-                typing |= ui.add(egui::TextEdit::singleline(&mut draft.game_dir).desired_width(380.0)).has_focus();
-                ui.end_row();
-                ui.label("Replays folder");
-                typing |= ui.add(egui::TextEdit::singleline(&mut draft.replays_dir).desired_width(380.0)).has_focus();
-                ui.end_row();
-                if !cfg!(windows) {
-                    ui.label("Bottles bottle");
-                    typing |= ui.add(egui::TextEdit::singleline(&mut draft.bottle).desired_width(380.0)).has_focus();
-                    ui.end_row();
-                }
-            });
-            ui.add_space(10.0);
-            ui.label(RichText::new("App").strong());
-            if desktop::tray_supported() {
-                let r = ui.checkbox(&mut draft.autostart, "Start with the computer (in the tray)");
-                if cfg!(windows) {
-                    r.on_hover_text("Note: LiveReplay is not code-signed yet, and Windows Defender may take a program that adds itself to the start-up apps for malware and block it");
-                }
-                ui.checkbox(&mut draft.close_to_tray, "Closing the window keeps LiveReplay in the tray")
-                    .on_hover_text(desktop::TRAY_HINT);
-            }
-            ui.checkbox(&mut draft.update_notify, "Tell me about new versions");
-            if Updater::can_install() {
-                ui.add_enabled(draft.update_notify, egui::Checkbox::new(&mut draft.auto_update, "Install new versions automatically"))
-                    .on_hover_text("Downloaded from the LiveReplay releases on GitHub and used from the next start");
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("LiveReplay {}", env!("CARGO_PKG_VERSION"))).small().color(Color32::from_gray(150)));
-                let state = self.updater.state();
-                let busy = matches!(state, update::State::Checking | update::State::Downloading(_));
-                if ui.add_enabled(!busy, egui::Button::new("Check for updates")).clicked() {
-                    self.update_dismissed = None;
-                    self.updater.check_now();
-                }
-                match &state {
-                    update::State::Checking => {
-                        ui.spinner();
-                    }
-                    update::State::UpToDate => {
-                        ui.label(RichText::new("This is the newest version").color(Color32::from_rgb(140, 220, 140)));
-                    }
-                    update::State::Available(v, page) => {
-                        if Updater::can_install() {
-                            if ui.button(format!("Update to {v} and restart")).on_hover_text(UPDATE_HINT).clicked() {
-                                self.updater.update_and_restart();
-                            }
-                        } else {
-                            ui.hyperlink_to(format!("Download {v}"), page);
-                        }
-                    }
-                    update::State::Downloading(v) => {
-                        ui.spinner();
-                        ui.label(format!("Downloading {v}..."));
-                    }
-                    update::State::Ready(v) => {
-                        if ui.button(format!("Restart into {v}")).clicked() {
-                            update::restart(false);
-                        }
-                    }
-                    update::State::Failed(msg) => {
-                        ui.label(RichText::new(msg).color(Color32::from_rgb(255, 120, 110)));
-                    }
-                    update::State::Idle => {}
-                }
-                if busy {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-                }
-            });
-            ui.add_space(10.0);
-            egui::CollapsingHeader::new("Where LiveReplay keeps its files").id_salt("file_locations").show(ui, |ui| {
-                for (what, path) in crate::dirs::locations() {
-                    ui.horizontal_wrapped(|ui| {
-                        let exists = path.exists();
-                        if ui.add_enabled(exists, egui::Button::new("Open").small()).on_hover_text("Show in the file manager").clicked() {
-                            crate::dirs::reveal(&path);
-                        }
-                        ui.label(RichText::new(what).color(Color32::from_gray(170)));
-                        ui.label(RichText::new(path.display().to_string()).monospace().small());
-                        if !exists {
-                            ui.label(RichText::new("(not created yet)").small().color(Color32::from_gray(130)));
-                        }
-                    });
-                }
-                ui.label(RichText::new("Replays are read from the game's replays folder above; nothing is written there.").small().color(Color32::from_gray(150)));
-            });
-            ui.add_space(10.0);
-            ui.label(RichText::new("Server (wot.arne.my)").strong());
-            if ui.checkbox(&mut draft.upload_live, "Upload the battles I play").changed() && draft.upload_live && !draft.upload_consent {
-                draft.upload_live = false;
-                self.consent = Some(Vec::new());
-            }
-            ui.add_enabled(draft.upload_live, egui::Checkbox::new(&mut draft.upload_3d_during_battle, "Also the map's 3D data during the battle"))
-                .on_hover_text("Battles are always uploaded live. A map's 3D data (several MB, once per map) is uploaded after the battle unless this is on, so it doesn't use your connection while you play");
-            ui.add(egui::Label::new(RichText::new(UPLOAD_NOTICE).small().color(Color32::from_gray(150))).wrap());
-            ui.label(RichText::new("Past replays: right-click one in the list > Upload.").color(Color32::from_gray(150)));
-            ui.horizontal(|ui| {
-                ui.hyperlink_to("Privacy policy", upload::privacy_url());
-                ui.hyperlink_to("Open-source licences", "https://github.com/Windows200000/LiveReplay/blob/main/THIRD_PARTY_LICENSES.md");
-                if ui.add_enabled(self.code_rx.is_none(), egui::Button::new("Download my server data")).clicked() {
-                    let (tx, rx) = mpsc::channel();
-                    let key = draft.upload_key.clone();
-                    std::thread::spawn(move || {
-                        let r = upload::my_data(&key).and_then(|json| {
-                            let dir = directories::UserDirs::new().and_then(|u| u.download_dir().map(PathBuf::from)).or_else(crate::dirs::config_dir).ok_or("no folder to save to")?;
-                            let p = dir.join("livereplay-my-server-data.json");
-                            std::fs::write(&p, json).map_err(|e| e.to_string())?;
-                            Ok(CodeOp::Done(format!("Saved to {}", p.display())))
-                        });
-                        let _ = tx.send(r);
-                    });
-                    self.code_rx = Some(rx);
-                }
-                let label = if self.confirm_delete { "Click again: delete ALL my uploads" } else { "Delete all my data on the server" };
-                if ui.add_enabled(self.code_rx.is_none(), egui::Button::new(RichText::new(label).color(Color32::from_rgb(255, 120, 110)))).clicked() {
-                    if self.confirm_delete {
-                        self.confirm_delete = false;
-                        let (tx, rx) = mpsc::channel();
-                        let key = draft.upload_key.clone();
-                        std::thread::spawn(move || {
-                            let _ = tx.send(upload::delete_my_data(&key).map(CodeOp::DeletedAll));
-                        });
-                        self.code_rx = Some(rx);
-                    } else {
-                        self.confirm_delete = true;
-                    }
-                }
-            });
-            // Who to write to when the name is taken (asked once per settings window).
+        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(560.0).show(ctx, |ui| {
+            ui.set_width(560.0);
+            let muted = Color32::from_gray(150);
+            let red = Color32::from_rgb(255, 120, 110);
+            let green = Color32::from_rgb(140, 220, 140);
+            // Answers from the server first (they change what the sections show).
             if self.server_contact.is_none() && self.contact_rx.is_none() {
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
@@ -777,126 +676,6 @@ impl App {
                     self.code_rx = Some(rx);
                 }
             }
-            if self.wg.0 {
-                ui.horizontal_wrapped(|ui| {
-                    let proven = self.verified.as_ref().filter(|v| !v.is_empty());
-                    match proven {
-                        Some(v) => {
-                            ui.label(RichText::new(format!("Proven with Wargaming: {}", v.join(", "))).color(Color32::from_rgb(140, 220, 140)));
-                        }
-                        None => {
-                            ui.label(if self.wg.1 { "This server needs your player name proven with a Wargaming login before uploading." } else { "Prove your player name, so nobody else can upload or delete battles as you:" });
-                        }
-                    }
-                    if ui.add_enabled(self.code_rx.is_none(), egui::Button::new("Sign in with Wargaming")).on_hover_text("Opens Wargaming's own login page in your browser; your password never reaches LiveReplay").clicked() {
-                        let (tx, rx) = mpsc::channel();
-                        let before = self.verified.as_ref().map_or(0, |v| v.len());
-                        let inner = wg_login_thread(ui.ctx().clone(), draft.upload_key.clone(), draft.game_dir.clone(), before);
-                        std::thread::spawn(move || {
-                            if let Ok(r) = inner.recv() {
-                                let _ = tx.send(r.map(CodeOp::Verified));
-                            }
-                        });
-                        self.code_rx = Some(rx);
-                        self.code_msg = "Finish the sign-in in your browser...".into();
-                    }
-                });
-            }
-            let contact = self.server_contact.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| "the server operator (see the privacy policy)".into());
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!(
-                        "Deleting all your data also gives this PC a new upload key, and your player names are free again. \
-                         If the server says your player name belongs to another uploader, write to {contact}."
-                    ))
-                    .small()
-                    .color(Color32::from_gray(150)),
-                )
-                .wrap(),
-            );
-            ui.horizontal(|ui| {
-                let label = if self.my_battles.is_some() { "Refresh my battles on the server" } else { "Show my battles on the server" };
-                if ui.add_enabled(self.code_rx.is_none(), egui::Button::new(label)).on_hover_text("Every battle uploaded for your player names, also from another PC or an older install").clicked() {
-                    let (tx, rx) = mpsc::channel();
-                    let key = draft.upload_key.clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(upload::my_battles(&key).map(CodeOp::Battles));
-                    });
-                    self.code_rx = Some(rx);
-                }
-                if self.my_battles.is_some() && ui.button("Hide").clicked() {
-                    self.my_battles = None;
-                }
-            });
-            if let Some(list) = &self.my_battles {
-                if list.is_empty() {
-                    ui.label(RichText::new("No battles on the server.").color(Color32::from_gray(150)));
-                } else {
-                    let names = self.verified.as_ref().filter(|v| !v.is_empty()).map(|v| format!(" ({})", v.join(", "))).unwrap_or_default();
-                    ui.label(RichText::new(format!("{} battles on the server{names}", list.len())).strong());
-                }
-                let mut delete = None;
-                egui::ScrollArea::vertical().id_salt("my_battles").max_height(200.0).show(ui, |ui| {
-                    for b in list {
-                        ui.horizontal(|ui| {
-                            if ui.add_enabled(self.code_rx.is_none(), egui::Button::new(RichText::new("Delete").color(Color32::from_rgb(255, 120, 110))).small()).clicked() {
-                                delete = Some(b.id.clone());
-                            }
-                            ui.hyperlink_to(format!("{}  {}  {}", b.date, b.map_display, b.tank), upload::battle_link(&b.id));
-                            ui.label(RichText::new(format!("{}{}", b.player, if b.live { " (live)" } else { "" })).color(Color32::from_gray(150)));
-                        });
-                    }
-                });
-                if let Some(id) = delete {
-                    let (tx, rx) = mpsc::channel();
-                    let key = draft.upload_key.clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(upload::delete_battle(&key, &id).map(|_| CodeOp::BattleDeleted(id)));
-                    });
-                    self.code_rx = Some(rx);
-                }
-            }
-            ui.add_space(6.0);
-            ui.label("Live viewing codes (let someone watch your battles while you play):");
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("code_days")
-                    .selected_text(match self.code_days { 1 => "1 day", 7 => "1 week", _ => "1 month" })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.code_days, 1, "1 day");
-                        ui.selectable_value(&mut self.code_days, 7, "1 week");
-                        ui.selectable_value(&mut self.code_days, 31, "1 month");
-                    });
-                if ui.add_enabled(self.code_rx.is_none(), egui::Button::new("New code")).clicked() {
-                    let (tx, rx) = mpsc::channel();
-                    let (key, days) = (draft.upload_key.clone(), self.code_days);
-                    std::thread::spawn(move || {
-                        let _ = tx.send(upload::create_code(&key, days).map(|c| CodeOp::Created(c.code, c.expires)));
-                    });
-                    self.code_rx = Some(rx);
-                }
-                ui.label(RichText::new(&self.code_msg).color(Color32::from_gray(150)));
-            });
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            draft.codes.retain(|c| c.1 > now);
-            for (code, expires) in draft.codes.clone() {
-                ui.horizontal(|ui| {
-                    let pretty = format!("{}-{}", &code[..code.len() / 2], &code[code.len() / 2..]);
-                    ui.label(RichText::new(&pretty).monospace().strong());
-                    let left = expires.saturating_sub(now);
-                    ui.label(RichText::new(if left > 86400 { format!("{} days left", left / 86400) } else { format!("{} h left", left / 3600) }).color(Color32::from_gray(150)));
-                    if ui.small_button("Copy").clicked() {
-                        ui.ctx().copy_text(pretty.clone());
-                    }
-                    if ui.add_enabled(self.code_rx.is_none(), egui::Button::new("Revoke").small()).clicked() {
-                        let (tx, rx) = mpsc::channel();
-                        let key = draft.upload_key.clone();
-                        std::thread::spawn(move || {
-                            let _ = tx.send(upload::revoke_code(&key, &code).map(|_| CodeOp::Revoked(code)));
-                        });
-                        self.code_rx = Some(rx);
-                    }
-                });
-            }
             if let Some(r) = self.code_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 self.code_rx = None;
                 match r {
@@ -911,6 +690,7 @@ impl App {
                         draft.upload_key = upload::new_key();
                         draft.codes.clear();
                         self.my_battles = None;
+                        self.verified = None;
                         self.code_msg = format!("Deleted {n} battles, your codes and player names from the server. This PC has a new upload key.");
                     }
                     Ok(CodeOp::Battles(list)) => {
@@ -938,8 +718,309 @@ impl App {
             if self.code_rx.is_some() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
-            ui.add_space(4.0);
-            ui.label(RichText::new("Changes are saved right away.").small().color(Color32::from_gray(150)));
+            let busy = self.code_rx.is_some();
+
+            // One card per topic.
+            let card = |ui: &mut egui::Ui, title: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                egui::Frame::new().fill(crate::viewer::theme::CARD).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(title).strong().size(15.0));
+                    ui.add_space(6.0);
+                    add(ui);
+                });
+                ui.add_space(8.0);
+            };
+            let hint = |ui: &mut egui::Ui, text: &str| {
+                ui.add(egui::Label::new(RichText::new(text).small().color(muted)).wrap());
+            };
+
+            let max_h = ui.ctx().content_rect().height() * 0.8;
+            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                // --- Game ---
+                card(ui, "Game", &mut |ui| {
+                    egui::Grid::new("settings_folders").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                        ui.label("Game folder");
+                        typing |= ui.add(egui::TextEdit::singleline(&mut draft.game_dir).desired_width(400.0)).has_focus();
+                        ui.end_row();
+                        ui.label("Replays folder");
+                        typing |= ui.add(egui::TextEdit::singleline(&mut draft.replays_dir).desired_width(400.0)).has_focus();
+                        ui.end_row();
+                        if !cfg!(windows) {
+                            ui.label("Bottles bottle");
+                            typing |= ui.add(egui::TextEdit::singleline(&mut draft.bottle).desired_width(400.0)).has_focus();
+                            ui.end_row();
+                        }
+                    });
+                    hint(ui, "Found automatically; change only if LiveReplay picked the wrong folder.");
+                });
+
+                // --- Wargaming account and uploads ---
+                card(ui, "Account and uploads (wot.arne.my)", &mut |ui| {
+                    if self.wg.0 {
+                        ui.horizontal_wrapped(|ui| {
+                            match self.verified.as_ref().filter(|v| !v.is_empty()) {
+                                Some(v) => {
+                                    ui.label(RichText::new(format!("\u{2714} Linked with Wargaming: {}", v.join(", "))).color(green));
+                                }
+                                None => {
+                                    ui.label(RichText::new("Not linked with Wargaming").color(red));
+                                }
+                            }
+                            let label = if self.verified.as_ref().is_some_and(|v| !v.is_empty()) { "Sign in again" } else { "Sign in with Wargaming" };
+                            if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("Opens Wargaming's own login page in your browser; your password never reaches LiveReplay").clicked() {
+                                let (tx, rx) = mpsc::channel();
+                                let before = self.verified.as_ref().map_or(0, |v| v.len());
+                                let inner = wg_login_thread(ui.ctx().clone(), draft.upload_key.clone(), draft.game_dir.clone(), before);
+                                std::thread::spawn(move || {
+                                    if let Ok(r) = inner.recv() {
+                                        let _ = tx.send(r.map(CodeOp::Verified));
+                                    }
+                                });
+                                self.code_rx = Some(rx);
+                                self.code_msg = "Finish the sign-in in your browser...".into();
+                            }
+                        });
+                        hint(ui, "Uploading needs your player name linked: then only you can upload or delete battles under your name.");
+                        ui.add_space(6.0);
+                    }
+                    if ui.checkbox(&mut draft.upload_live, "Upload the battles I play").changed() && draft.upload_live && !draft.upload_consent {
+                        draft.upload_live = false;
+                        self.consent = Some(Vec::new());
+                    }
+                    ui.add_enabled(draft.upload_live, egui::Checkbox::new(&mut draft.upload_3d_during_battle, "Also upload the map's 3D data during the battle"))
+                        .on_hover_text("Battles are always uploaded live. A map's 3D data (several MB, once per map) is uploaded after the battle unless this is on, so it doesn't use your connection while you play");
+                    hint(ui, "Past replays: right-click one in the list > Upload.");
+                    ui.add_space(2.0);
+                    hint(ui, UPLOAD_NOTICE);
+                });
+
+                // --- Live viewing codes ---
+                card(ui, "Live viewing codes", &mut |ui| {
+                    hint(ui, "Give someone a code so they can watch your battles live on the website.");
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("code_days")
+                            .selected_text(match self.code_days { 1 => "1 day", 7 => "1 week", _ => "1 month" })
+                            .width(90.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.code_days, 1, "1 day");
+                                ui.selectable_value(&mut self.code_days, 7, "1 week");
+                                ui.selectable_value(&mut self.code_days, 31, "1 month");
+                            });
+                        if ui.add_enabled(!busy, egui::Button::new("New code")).clicked() {
+                            let (tx, rx) = mpsc::channel();
+                            let (key, days) = (draft.upload_key.clone(), self.code_days);
+                            std::thread::spawn(move || {
+                                let _ = tx.send(upload::create_code(&key, days).map(|c| CodeOp::Created(c.code, c.expires)));
+                            });
+                            self.code_rx = Some(rx);
+                        }
+                    });
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    draft.codes.retain(|c| c.1 > now);
+                    if !draft.codes.is_empty() {
+                        ui.add_space(4.0);
+                        egui::Grid::new("codes_grid").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
+                            for (code, expires) in draft.codes.clone() {
+                                let pretty = format!("{}-{}", &code[..code.len() / 2], &code[code.len() / 2..]);
+                                ui.label(RichText::new(&pretty).monospace().strong());
+                                let left = expires.saturating_sub(now);
+                                ui.label(RichText::new(if left > 86400 { format!("{} days left", left / 86400) } else { format!("{} h left", left / 3600) }).color(muted));
+                                if ui.small_button("Copy").clicked() {
+                                    ui.ctx().copy_text(pretty.clone());
+                                }
+                                if ui.add_enabled(!busy, egui::Button::new("Revoke").small()).clicked() {
+                                    let (tx, rx) = mpsc::channel();
+                                    let key = draft.upload_key.clone();
+                                    std::thread::spawn(move || {
+                                        let _ = tx.send(upload::revoke_code(&key, &code).map(|_| CodeOp::Revoked(code)));
+                                    });
+                                    self.code_rx = Some(rx);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    }
+                });
+
+                // --- My data on the server ---
+                card(ui, "My data on the server", &mut |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let label = if self.my_battles.is_some() { "Refresh my battles" } else { "Show my battles" };
+                        if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("The battles on the server under your linked player name").clicked() {
+                            let (tx, rx) = mpsc::channel();
+                            let key = draft.upload_key.clone();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(upload::my_battles(&key).map(CodeOp::Battles));
+                            });
+                            self.code_rx = Some(rx);
+                        }
+                        if self.my_battles.is_some() && ui.button("Hide").clicked() {
+                            self.my_battles = None;
+                        }
+                        if ui.add_enabled(!busy, egui::Button::new("Download my data")).on_hover_text("Everything the server keeps about you, as a JSON file in your Downloads folder").clicked() {
+                            let (tx, rx) = mpsc::channel();
+                            let key = draft.upload_key.clone();
+                            std::thread::spawn(move || {
+                                let r = upload::my_data(&key).and_then(|json| {
+                                    let dir = directories::UserDirs::new().and_then(|u| u.download_dir().map(PathBuf::from)).or_else(crate::dirs::config_dir).ok_or("no folder to save to")?;
+                                    let p = dir.join("livereplay-my-server-data.json");
+                                    std::fs::write(&p, json).map_err(|e| e.to_string())?;
+                                    Ok(CodeOp::Done(format!("Saved to {}", p.display())))
+                                });
+                                let _ = tx.send(r);
+                            });
+                            self.code_rx = Some(rx);
+                        }
+                    });
+                    if let Some(list) = &self.my_battles {
+                        ui.add_space(4.0);
+                        if list.is_empty() {
+                            ui.label(RichText::new("No battles on the server.").color(muted));
+                        } else {
+                            let names = self.verified.as_ref().filter(|v| !v.is_empty()).map(|v| format!(" ({})", v.join(", "))).unwrap_or_default();
+                            ui.label(RichText::new(format!("{} battles on the server{names}", list.len())).strong());
+                        }
+                        let mut delete = None;
+                        egui::ScrollArea::vertical().id_salt("my_battles").max_height(180.0).show(ui, |ui| {
+                            egui::Grid::new("my_battles_grid").num_columns(3).spacing([10.0, 3.0]).striped(true).show(ui, |ui| {
+                                for b in list {
+                                    if ui.add_enabled(!busy, egui::Button::new(RichText::new("Delete").color(red)).small()).clicked() {
+                                        delete = Some(b.id.clone());
+                                    }
+                                    ui.hyperlink_to(format!("{}  {}", b.date, b.map_display), upload::battle_link(&b.id));
+                                    ui.label(RichText::new(format!("{}{}", b.tank, if b.live { " (live)" } else { "" })).color(muted));
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                        if let Some(id) = delete {
+                            let (tx, rx) = mpsc::channel();
+                            let key = draft.upload_key.clone();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(upload::delete_battle(&key, &id).map(|_| CodeOp::BattleDeleted(id)));
+                            });
+                            self.code_rx = Some(rx);
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let label = if self.confirm_delete { "Click again to delete ALL your uploads" } else { "Delete all my data on the server" };
+                        if ui.add_enabled(!busy, egui::Button::new(RichText::new(label).color(red))).clicked() {
+                            if self.confirm_delete {
+                                self.confirm_delete = false;
+                                let (tx, rx) = mpsc::channel();
+                                let key = draft.upload_key.clone();
+                                std::thread::spawn(move || {
+                                    let _ = tx.send(upload::delete_my_data(&key).map(CodeOp::DeletedAll));
+                                });
+                                self.code_rx = Some(rx);
+                            } else {
+                                self.confirm_delete = true;
+                            }
+                        }
+                    });
+                    let contact = self.server_contact.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| "the server operator (see the privacy policy)".into());
+                    hint(ui, &format!("Deleting everything also gives this PC a new upload key. Questions or removal requests: {contact}."));
+                });
+
+                // --- App ---
+                card(ui, "App", &mut |ui| {
+                    if desktop::tray_supported() {
+                        let r = ui.checkbox(&mut draft.autostart, "Start with the computer (in the tray)");
+                        if cfg!(windows) {
+                            r.on_hover_text("Note: LiveReplay is not code-signed yet, and Windows Defender may take a program that adds itself to the start-up apps for malware and block it");
+                        }
+                        ui.checkbox(&mut draft.close_to_tray, "Closing the window keeps LiveReplay in the tray").on_hover_text(desktop::TRAY_HINT);
+                    }
+                    ui.checkbox(&mut draft.update_notify, "Tell me about new versions");
+                    if Updater::can_install() {
+                        ui.add_enabled(draft.update_notify, egui::Checkbox::new(&mut draft.auto_update, "Install new versions automatically"))
+                            .on_hover_text("Downloaded from the LiveReplay releases on GitHub and used from the next start");
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(muted));
+                        let state = self.updater.state();
+                        let checking = matches!(state, update::State::Checking | update::State::Downloading(_));
+                        if ui.add_enabled(!checking, egui::Button::new("Check for updates")).clicked() {
+                            self.update_dismissed = None;
+                            self.updater.check_now();
+                        }
+                        match &state {
+                            update::State::Checking => {
+                                ui.spinner();
+                            }
+                            update::State::UpToDate => {
+                                ui.label(RichText::new("Newest version").color(green));
+                            }
+                            update::State::Available(v, page) => {
+                                if Updater::can_install() {
+                                    if ui.button(format!("Update to {v} and restart")).on_hover_text(UPDATE_HINT).clicked() {
+                                        self.updater.update_and_restart();
+                                    }
+                                } else {
+                                    ui.hyperlink_to(format!("Download {v}"), page);
+                                }
+                            }
+                            update::State::Downloading(v) => {
+                                ui.spinner();
+                                ui.label(format!("Downloading {v}..."));
+                            }
+                            update::State::Ready(v) => {
+                                if ui.button(format!("Restart into {v}")).clicked() {
+                                    update::restart(false);
+                                }
+                            }
+                            update::State::Failed(msg) => {
+                                ui.label(RichText::new(msg).color(red));
+                            }
+                            update::State::Idle => {}
+                        }
+                        if checking {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                        }
+                    });
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new("Where LiveReplay keeps its files").id_salt("file_locations").show(ui, |ui| {
+                        egui::Grid::new("file_locations_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                            for (what, path) in crate::dirs::locations() {
+                                let exists = path.exists();
+                                if ui.add_enabled(exists, egui::Button::new("Open").small()).on_hover_text("Show in the file manager").clicked() {
+                                    crate::dirs::reveal(&path);
+                                }
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new(what).color(Color32::from_gray(190)));
+                                    let p = path.display().to_string();
+                                    ui.label(RichText::new(if exists { p } else { format!("{p} (not created yet)") }).monospace().small().color(muted));
+                                });
+                                ui.end_row();
+                            }
+                        });
+                        hint(ui, "Replays are only read from the game's replays folder; nothing is written there.");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.hyperlink_to("Privacy policy", upload::privacy_url());
+                        ui.label(RichText::new("·").color(muted));
+                        if ui.link("Open-source licences").on_hover_text("The licences of the libraries LiveReplay is built with (included in the app)").clicked() {
+                            self.licences_open = true;
+                        }
+                    });
+                });
+            });
+
+            // Status of the last action, and how saving works.
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if busy {
+                    ui.spinner();
+                }
+                if !self.code_msg.is_empty() {
+                    ui.label(RichText::new(&self.code_msg).color(Color32::from_gray(200)));
+                } else {
+                    ui.label(RichText::new("Changes are saved right away.").small().color(muted));
+                }
+            });
         });
         // Every change takes effect and is saved at once (also when the window is closed while
         // a folder field is still being edited).
@@ -1175,6 +1256,7 @@ impl eframe::App for App {
         }
         self.library_page(ui);
         self.settings_window(ctx);
+        self.licences_window(ctx);
         self.gate_window(ctx);
         self.consent_window(ctx);
     }

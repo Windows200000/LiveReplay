@@ -708,7 +708,7 @@ impl WebApp {
                 ui.label(RichText::new("World of Tanks battles on the minimap").color(Color32::from_gray(150)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.hyperlink_to("Privacy", "/privacy");
-                    ui.hyperlink_to("Licences", "https://github.com/Windows200000/LiveReplay/blob/main/THIRD_PARTY_LICENSES.md");
+                    ui.hyperlink_to("Licences", "/licences");
                     ui.add_space(8.0);
                     ui.hyperlink_to(RichText::new("Download the app").strong(), "https://github.com/Windows200000/LiveReplay/releases/latest")
                         .on_hover_text("LiveReplay for Windows, Linux and macOS: watch your replays and share your battles live");
