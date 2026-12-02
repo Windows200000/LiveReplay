@@ -1130,6 +1130,16 @@ impl eframe::App for App {
             self.open_viewer(path);
         }
 
+        // The open replay's web link, once the server lookup answers.
+        if let Some(link) = self.share_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            if let Some(v) = &mut self.viewer {
+                v.share_base = Some(link);
+            }
+            self.share_rx = None;
+        }
+        if self.share_rx.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
         if let Some(viewer) = &mut self.viewer {
             let mut back = ctx.input(|i| i.key_pressed(egui::Key::Escape));
             egui::Panel::top("viewer_nav").show(ui, |ui| {
@@ -1157,12 +1167,6 @@ impl eframe::App for App {
             vs.save();
         }
         crate::viewer::player::apply_ui_scale(ctx, self.ui_scale);
-        if let Some(link) = self.share_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            if let Some(v) = &mut self.viewer {
-                v.share_base = Some(link);
-            }
-            self.share_rx = None;
-        }
         if let Some(v) = self.list_icons_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             for (ic, img) in v {
                 self.list_icons.insert(ic, crate::viewer::theme::icon_texture_crisp(ctx, ic, img));

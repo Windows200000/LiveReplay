@@ -1285,8 +1285,9 @@ impl ReplayViewer {
                 out.anchors.entry(id).or_insert(p);
             }
         }
-        let menu_opened = out.context_at.is_some() && self.share_base.is_some();
-        if let Some(p) = out.context_at.filter(|_| self.share_base.is_some()) {
+        // Right-click on the map: the link menu (also without a link yet: then it says why).
+        let menu_opened = out.context_at.is_some();
+        if let Some(p) = out.context_at {
             self.share_menu = Some(p);
         }
         self.map_hover = out.hovered;
@@ -1338,13 +1339,15 @@ impl ReplayViewer {
             let link = self.share_link();
             let r = egui::Area::new(egui::Id::unique("map_menu")).order(egui::Order::Foreground).fixed_pos(p).show(ctx, |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
-                    if ui.button("Copy link to this moment and view").clicked() {
+                    if ui.add_enabled(link.is_some(), egui::Button::new("Copy link to this moment and view")).clicked() {
                         if let Some(l) = &link {
                             ui.ctx().copy_text(l.clone());
+                            self.copied_at = ui.input(|i| i.time);
                         }
                         self.share_menu = None;
                     }
-                    ui.label(RichText::new("Time, 2D/3D, selected tank and 3D camera").small().color(Color32::from_gray(150)));
+                    let note = if link.is_some() { "Time, 2D/3D, selected tank and 3D camera" } else { "Not on the website yet: upload this battle to get a link" };
+                    ui.label(RichText::new(note).small().color(Color32::from_gray(150)));
                 });
             });
             // (The right-click that opened it doesn't count as a click elsewhere.)
