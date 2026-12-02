@@ -140,6 +140,8 @@ What's planned, what's done, and the project rules. Kept up to date with every c
   (one more than the newest `v<major.minor>.x` release) and builds the apps with that version, so their self-update
   finds it; the rolling pre-release `latest-build` is updated too.
 - Desktop app and website share every piece of code they can (viewer, 2D/3D players, list, stats, theme); only what really differs (file access vs. server requests, desktop-only actions, storage) is platform-specific.
+- After every push to `main`, check that the GitHub build (all six desktop builds, server and web) passes; a
+  failed or cancelled job is fixed or re-run, never left.
 - Always merge finished work into `main` and push it (the user's server update script deploys `main`).
 - Finish the client before the server.
 - Number every user request (R1, R2, ...) in the roadmap's Open list the moment it is made; check the list before finishing.
@@ -148,6 +150,13 @@ What's planned, what's done, and the project rules. Kept up to date with every c
 ### Open
 
 Every request gets the next number (R1, R2, ...), stays here until done, then moves to Done with its number.
+- R20 (user): a show-off video: starts with a sped-up minimap replay, zooms out, then (creative freedom) the main
+  features, the website, sharing moments, use for analysing battles and as a live minimap on a second monitor or phone.
+  Status: open.
+- R21 (user): release 1.2 after a security check of everything since the first Reddit post; all GitHub builds must
+  pass (the macOS arm64 job was cancelled waiting for a runner). Status: in progress.
+
+### Done
 - R2 (user): statistics of unfinished battles (left early, interrupted, in progress) must never say 0 when the value is
   unknown: show "-". Investigate ways to still get the real numbers (how other replay parsers and the tomato.gg mod
   handle replays without a results block). Amended (user): no rough values of our own, "-" for now or the real results. Status: "-" done (-1 = unknown in the app's list, the upload and the website
@@ -164,15 +173,13 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   matched, and for each replay without results why. Run on the user's PC: 514 replays with results, 17 without, and
   for all 17 the game's results file is gone (deleted before the app archived it): those cannot be recovered. The
   real gap was R11 (results never uploaded).
-- R3 (user): nobody may claim someone else's player name and delete their battles. Status: implemented, waiting for
-  the operator's Wargaming application id: optional Wargaming login (`server/src/wg.rs`). Settings > Server > "Sign in with
+- R3 (user): nobody may claim someone else's player name and delete their battles. Status: done and live (WG_APP_ID set, user signed in): optional Wargaming login (`server/src/wg.rs`). Settings > Server > "Sign in with
   Wargaming" opens Wargaming's own login page; the server checks the returned token with Wargaming (account's private
   data only comes with its own token), takes the nickname from Wargaming, gives that name to this PC's key (also when
   another key had taken it) and marks it proven. `WG_APP_ID` enables it, `REQUIRE_WG_LOGIN=1` refuses uploads for names
-  not proven. Tested on a local server: start, single-use state, Wargaming's error for a bad app id. Still to test: a
-  real login with a real application id. Privacy policy updated (account ID kept for proven names).
+  not proven. Tested on a local server: start, single-use state, Wargaming's error for a bad app id. A real login worked. Privacy policy updated (account ID kept for proven names).
 - R10 (user): people signed in with Wargaming get access to live battles; privacy policy updated for it. Status:
-  done, waiting for `WG_APP_ID` like R3: website sign-in (Live battles > "Sign in with Wargaming", realm EU/NA/ASIA,
+  done and live: website sign-in (Live battles > "Sign in with Wargaming", realm EU/NA/ASIA,
   30 days, Sign out); a signed-in visitor sees live uploads under their own proven name and live uploads whose
   uploader lists them as a teammate in that battle (same realm); never the other team's. Tested on a local server with
   sign-ins put in place: own and teammate visible, enemy, other realm and no sign-in refused, sign-out works. The
@@ -180,30 +187,26 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   storage, no cookie), the legal basis (consent) and who sees live battles now.
 - R14 (user): the app asks for the Wargaming sign-in at every start until this PC's name is proven (only way out:
   server unreachable), then on the first start the upload question with a small grey "No" and a big blue "Upload my
-  battles". Status: done in code; shows once the server has `WG_APP_ID` (the app skips it while the server has no
-  sign-in).
+  battles". Status: done and live.
 - R15 (user): column chooser without tick boxes: chips with a coloured, outlined box when shown; icons for every
-  column (chooser and headers). Status: done in code.
+  column (chooser and headers). Status: done.
 - R16 (user): the replay list's right-click menu stays about the column that was right-clicked (it followed the
-  mouse while open). Status: done in code.
+  mouse while open). Status: done.
 - R17 (user): replay list headers never wrap (icon + name + sort arrow + funnel on one line): each column is at least
-  as wide as its header. Status: done in code.
+  as wide as its header. Status: done.
 - R19 (user): signing in never moves earlier battles automatically (exploit risk); a one-time operator merge
   instead (`POST /api/admin/players/REALM:name/merge`, only for a proven name). With the login on, a battle belongs
-  only to the key that uploaded it. Status: done in code.
+  only to the key that uploaded it. Status: done.
 - R13 (user): uploading only with a Wargaming-linked name; signing in moves all battles under that name to the
   signed-in key. Status: done in code (server refuses battle and game-data uploads from keys without a proven name
-  whenever `WG_APP_ID` is set; tested on a local server: unverified key 403, verified key accepted). Needs the
-  server rebuilt from this branch.
+  whenever `WG_APP_ID` is set; tested on a local server: unverified key 403, verified key accepted). Live on the server.
 - R11 (user): live uploads whose finished replay never reached the server (no results on the website although the
   app has them): every 6 hours and soon after start the app compares its battles on the server without results with
   the replays here (same player, map and tank, started within 3 minutes) and uploads those replays again; the server
-  merges them into the same entry. Status: done in code (unit test), runs in the user's app from this build.
+  merges them into the same entry. Status: done; the results back-fill (own `POST /api/battles/{id}/results`, also 0-damage battles) gave 51 of the user's 60 battles their result; the rest have no results anywhere.
 - R12 (user): "Check for updates" button in Settings (says "newest version", or offers "Update to X and restart");
   the update notice's button is now "Update and restart" too (download, check, restart into it). Automatic installs
-  still only restart by themselves while the app is in the tray and nothing is uploading. Status: done in code.
-
-### Done
+  still only restart by themselves while the app is in the tray and nothing is uploading. Status: done.
 - R18 (user): the website's battle list has what the desktop list has. Both use one shared table,
   `src/viewer/battle_table.rs`: the same columns with flat vector icons, cell text ("-" for unknown), sorting, win/loss/draw
   row colours, per-column filters (value lists, date calendar, number ranges), the column chooser, headers on one line
