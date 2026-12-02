@@ -193,12 +193,24 @@ struct Stored {
     deleted: u64,
 }
 
+/// A website visitor signed in with Wargaming (see `wg`).
+#[derive(Clone, Serialize, Deserialize)]
+struct WebLogin {
+    claim: String,
+    account: i64,
+    expires: u64,
+}
+
+/// How long a website sign-in lasts.
+const SESSION_DAYS: u64 = 30;
+
 /// Files that changed in memory and are written after the request.
 #[derive(Default, Clone, Copy)]
 struct Dirty {
     claims: bool,
     codes: bool,
     blocked: bool,
+    sessions: bool,
 }
 
 #[derive(Default)]
@@ -208,7 +220,10 @@ struct State {
     claim_times: HashMap<String, u64>,
     /// Player names proven with a Wargaming login: claim key -> Wargaming account id (see `wg`).
     verified: HashMap<String, i64>,
-    /// Wargaming logins in progress: state -> (uploader key hash, realm, expiry). Memory only.
+    /// Website sign-ins: session token hash -> (claim key of the proven player, Wargaming account, expiry).
+    sessions: HashMap<String, WebLogin>,
+    /// Wargaming logins in progress: state -> (uploader key hash or "" for a website sign-in,
+    /// realm, expiry). Memory only.
     logins: HashMap<String, (String, String, u64)>,
     /// Battles their uploader deleted: hidden everywhere, erased after [`DELETED_KEEP_DAYS`].
     deleted: HashMap<String, Stored>,
@@ -253,6 +268,11 @@ struct Member {
     allies: Vec<String>,
 }
 
+/// Key of an upload's battle in [`Snapshot::members`]: its group, or its own id while it has none.
+fn member_key(i: &BattleInfo) -> String {
+    if i.group.is_empty() { format!("id:{}", i.id) } else { i.group.clone() }
+}
+
 /// Whether the viewer (who holds codes or keys of `owners`) may watch this upload: finished
 /// battles are public; a live one needs a code from its uploader, or from a teammate who
 /// uploaded the same battle live, if both uploads list each other as teammates. A code from
@@ -261,8 +281,17 @@ fn may_watch(snap: &Snapshot, i: &BattleInfo, owner: &str, owners: &[String], t:
     if !info_live(i, t) || owners.iter().any(|o| o == owner) {
         return true;
     }
-    let Some(members) = snap.members.get(&i.group) else { return false };
+    // Signed in with Wargaming (the name is proven): the player's own uploads under that name.
+    let signed_in: Vec<&str> = owners.iter().filter_map(|o| o.strip_prefix("wg:")).collect();
+    if signed_in.contains(&claim_key(&i.realm, &i.player).as_str()) {
+        return true;
+    }
+    let Some(members) = snap.members.get(&member_key(i)) else { return false };
     let Some(me) = members.iter().find(|m| m.id == i.id) else { return false };
+    // ...and the live uploads of teammates in the same battle (the uploader lists them as a teammate).
+    if signed_in.iter().any(|c| c.split_once(':').is_some_and(|(realm, name)| realm.eq_ignore_ascii_case(&i.realm) && me.allies.iter().any(|a| a == name))) {
+        return true;
+    }
     // The teammate whose code is used must have had their player name before this upload began:
     // a name claimed during the battle (e.g. an enemy registering as a teammate who never used
     // the app) only ever shows its own upload.
@@ -394,6 +423,9 @@ impl App {
         write_json(&data.join("claims.json"), &st.claims);
         st.claim_times = read_json(&data.join("claim_times.json"));
         st.verified = read_json(&data.join("verified.json"));
+        st.sessions = read_json(&data.join("sessions.json"));
+        let t = now();
+        st.sessions.retain(|_, s| s.expires > t);
         for e in std::fs::read_dir(data.join("battles")).into_iter().flatten().flatten() {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "json") {
@@ -464,7 +496,7 @@ impl App {
     /// Write the JSON files that changed (after a request, with the state unlocked while writing).
     fn flush(&self) {
         let _p = self.persist.lock().unwrap_or_else(|e| e.into_inner());
-        let (claims, claim_times, codes, blocked, verified) = {
+        let (claims, claim_times, codes, blocked, verified, sessions) = {
             let mut st = self.st();
             let d = std::mem::take(&mut st.dirty);
             // A name freed (deleted data, operator removal) is no longer proven either.
@@ -478,9 +510,10 @@ impl App {
                 d.codes.then(|| serde_json::to_vec(&st.codes).ok()).flatten(),
                 d.blocked.then(|| serde_json::to_vec(&st.blocked).ok()).flatten(),
                 d.claims.then(|| serde_json::to_vec(&st.verified).ok()).flatten(),
+                d.sessions.then(|| serde_json::to_vec(&st.sessions).ok()).flatten(),
             )
         };
-        for (name, b) in [("claims.json", claims), ("claim_times.json", claim_times), ("codes.json", codes), ("blocked.json", blocked), ("verified.json", verified)] {
+        for (name, b) in [("claims.json", claims), ("claim_times.json", claim_times), ("codes.json", codes), ("blocked.json", blocked), ("verified.json", verified), ("sessions.json", sessions)] {
             if let Some(b) = b {
                 let _ = write_atomic(&self.data.join(name), &b);
             }
@@ -688,10 +721,11 @@ impl App {
             let claimed: HashSet<&String> = st.claims.values().collect();
             let voters: HashSet<String> = rows.iter().map(|r| &r.1).filter(|k| claimed.contains(k)).cloned().collect();
             let mut members: HashMap<String, Vec<Member>> = HashMap::new();
-            for s in st.battles.values().filter(|s| s.info.live && !s.info.group.is_empty()) {
+            // Every live upload (also one not grouped yet: a signed-in teammate may watch it).
+            for s in st.battles.values().filter(|s| s.info.live) {
                 let claim = claim_key(&s.info.realm, &s.info.player);
                 let claimed = if st.claims.get(&claim) == Some(&s.owner) { st.claim_times.get(&claim).copied().unwrap_or(0) } else { u64::MAX };
-                members.entry(s.info.group.clone()).or_default().push(Member {
+                members.entry(member_key(&s.info)).or_default().push(Member {
                     id: s.info.id.clone(),
                     owner: s.owner.clone(),
                     claimed,
@@ -963,6 +997,12 @@ fn remove_duplicates(data: &Path, st: &mut State) -> usize {
 /// Owners (key hashes) whose live battles the given codes unlock, and the still-valid codes.
 /// Wrong codes count against the visitor: after a few different ones in an hour, its codes
 /// aren't looked at any more (no guessing).
+/// The website visitor's Wargaming sign-in, if the request has a valid one.
+fn web_login(st: &State, rq: &Request) -> Option<WebLogin> {
+    let tok = header(rq, SESSION_HEADER).filter(|t| (16..=64).contains(&t.len()))?;
+    st.sessions.get(&sha_hex(tok.as_bytes())).filter(|s| s.expires > now()).cloned()
+}
+
 fn unlocked(app: &App, st: &State, rq: &Request, v: Visitor) -> (Vec<String>, Vec<(String, String, u64)>) {
     let t = now();
     let mut owners = Vec::new();
@@ -982,6 +1022,14 @@ fn unlocked(app: &App, st: &State, rq: &Request, v: Visitor) -> (Vec<String>, Ve
     }
     if let Some(k) = key_hash(rq) {
         owners.push(k);
+    }
+    // A website visitor signed in with Wargaming: their own uploads (by whichever key owns the
+    // name) and, via `may_watch`, their teammates' live uploads of the same battle.
+    if let Some(s) = web_login(st, rq) {
+        if let Some(k) = st.claims.get(&s.claim) {
+            owners.push(k.clone());
+        }
+        owners.push(format!("wg:{}", s.claim));
     }
     (owners, valid)
 }
@@ -1010,6 +1058,28 @@ fn wg_start(app: &App, rq: &Request, v: Visitor, q: &str) -> Reply {
     }
     st.logins.insert(state, (owner, realm, t + 900));
     Reply::json(&WgLogin { url })
+}
+
+/// Website sign-in: send the browser to Wargaming's login page.
+fn wg_web_start(app: &App, v: Visitor, q: &str) -> Reply {
+    let Some(id) = wg::app_id() else { return Reply::err(404, "Wargaming sign-in is not set up on this server") };
+    let realm = query(q, "realm").unwrap_or_default().to_ascii_uppercase();
+    if wg::api_host(&realm).is_none() {
+        return Reply::err(400, "Wargaming sign-in is only available for EU, NA and ASIA");
+    }
+    if !app.guard.heavy(v) {
+        return Reply::err(429, "too many requests");
+    }
+    let state = token(24);
+    let Some(url) = wg::login_url(&id, &realm, &state) else { return Reply::err(400, "unknown realm") };
+    let t = now();
+    let mut st = app.st();
+    st.logins.retain(|_, l| l.2 > t);
+    if st.logins.len() >= 10_000 {
+        return Reply::err(429, "too many sign-ins in progress");
+    }
+    st.logins.insert(state, (String::new(), realm, t + 900));
+    Reply { status: 302, body: Body::Bytes(Arc::from(&[][..])), ctype: "text/plain", headers: vec![], compress: false }.header("Location", url).header("Cache-Control", "no-store")
 }
 
 /// Where Wargaming sends the browser back after a login: prove the name, give it to the key.
@@ -1042,6 +1112,21 @@ fn wg_callback(app: &App, v: Visitor, q: &str) -> Reply {
     };
     let claim = claim_key(&realm, &nick);
     let mut st = app.st();
+    if owner.is_empty() {
+        // Website sign-in: a session for this browser (the token goes to the page in the URL
+        // fragment, which never reaches a server; only its hash is kept here).
+        let t = now();
+        st.sessions.retain(|_, s| s.expires > t);
+        if st.sessions.len() >= 200_000 {
+            return page(false, "Too many sign-ins right now, try again later.");
+        }
+        let tok = token(32);
+        st.sessions.insert(sha_hex(tok.as_bytes()), WebLogin { claim, account, expires: t + SESSION_DAYS * 86400 });
+        st.dirty.sessions = true;
+        return Reply { status: 302, body: Body::Bytes(Arc::from(&[][..])), ctype: "text/plain", headers: vec![], compress: false }
+            .header("Location", format!("/#wg-session={tok}"))
+            .header("Cache-Control", "no-store");
+    }
     if st.blocked.contains(&owner) {
         return page(false, "This uploader is blocked.");
     }
@@ -1071,6 +1156,21 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
         (Method::Get, ["api", "info"]) => Reply::json(&ServerInfo { contact: contact(), wg_login: wg::app_id().is_some(), wg_required: wg::required() }),
         (Method::Post, ["api", "auth", "wg", "start"]) => wg_start(app, rq, v, q),
         (Method::Get, ["api", "auth", "wg", "callback"]) => wg_callback(app, v, q),
+        (Method::Get, ["api", "auth", "wg", "web"]) => wg_web_start(app, v, q),
+        (Method::Get, ["api", "auth", "session"]) => {
+            let st = app.st();
+            let s = web_login(&st, rq);
+            Reply::json(&WebSession { enabled: wg::app_id().is_some(), player: s.as_ref().map(|s| s.claim.clone()).unwrap_or_default(), expires: s.map_or(0, |s| s.expires) }).header("Cache-Control", "no-store")
+        }
+        (Method::Delete, ["api", "auth", "session"]) => {
+            if let Some(tok) = header(rq, SESSION_HEADER) {
+                let mut st = app.st();
+                if st.sessions.remove(&sha_hex(tok.as_bytes())).is_some() {
+                    st.dirty.sessions = true;
+                }
+            }
+            Reply::json(&())
+        }
         (Method::Delete, ["api", "battles", id]) => {
             let owner = match uploader(app, rq) {
                 Ok(o) => o,
@@ -1151,7 +1251,7 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
             let mut battles: Vec<BattleInfo> = if owners.is_empty() {
                 Vec::new()
             } else {
-                snap.rows.iter().filter(|(i, o)| info_live(i, t) && owners.contains(o)).map(|(i, _)| (**i).clone()).collect()
+                snap.rows.iter().filter(|(i, o)| info_live(i, t) && may_watch(&snap, i, o, &owners, t)).map(|(i, _)| (**i).clone()).collect()
             };
             battles.sort_by(|a, b| b.updated.cmp(&a.updated));
             let battles = one_per_battle(battles);

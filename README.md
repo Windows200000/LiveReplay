@@ -112,7 +112,9 @@ stores and serves it, and the web viewer (the same viewer compiled to WebAssembl
   type "Server", with this site's address) to let players sign in with Wargaming from the app (Settings > Server); a
   proven name belongs to that player's key, also if someone claimed it before. `REQUIRE_WG_LOGIN=1` accepts uploads
   only for proven names. `PUBLIC_URL` overrides the address Wargaming sends the browser back to (default
-  `https://<DOMAIN>`).
+  `https://<DOMAIN>`). Website visitors can sign in with Wargaming too (Live battles > Sign in with Wargaming): they
+  then see their own live battles and the live uploads of players who list them as a teammate in that battle, without
+  a viewing code (30-day sign-in, token in the browser's local storage, only its hash on the server).
 * Privacy (GDPR): the policy is served at `/privacy` from the operator settings. No IP addresses or access logs, no cookies,
   no tracking. Uploaders consent in the app before the first upload and can download (`GET /api/me`) or delete
   (`DELETE /api/me`, `DELETE /api/battles/<id>`) their data from Settings. "This player name belongs to another
@@ -162,6 +164,13 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   another key had taken it) and marks it proven. `WG_APP_ID` enables it, `REQUIRE_WG_LOGIN=1` refuses uploads for names
   not proven. Tested on a local server: start, single-use state, Wargaming's error for a bad app id. Still to test: a
   real login with a real application id. Privacy policy updated (account ID kept for proven names).
+- R10 (user): people signed in with Wargaming get access to live battles; privacy policy updated for it. Status:
+  done, waiting for `WG_APP_ID` like R3: website sign-in (Live battles > "Sign in with Wargaming", realm EU/NA/ASIA,
+  30 days, Sign out); a signed-in visitor sees live uploads under their own proven name and live uploads whose
+  uploader lists them as a teammate in that battle (same realm); never the other team's. Tested on a local server with
+  sign-ins put in place: own and teammate visible, enemy, other realm and no sign-in refused, sign-out works. The
+  privacy policy says what is stored (name, realm, account id, token hash, 30 days), where the token lives (local
+  storage, no cookie), the legal basis (consent) and who sees live battles now.
 - R9 (research for R2/R8): decode the game's cached results without learning, from the game's own scripts. Found
   (tomato.gg mod research): `res/scripts/common/battle_results/*` in `scripts.pkg` define the field lists
   (name, type, default, packer, aggFunc, entry type) per game mode, and every packed list starts with a CRC32 of that

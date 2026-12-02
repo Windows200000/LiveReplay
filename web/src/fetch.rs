@@ -23,13 +23,27 @@ impl Reply {
     }
 }
 
+/// Local-storage key of the Wargaming sign-in (sent with every request).
+pub const SESSION_KEY: &str = "livereplay.wgsession";
+
+pub fn session() -> Option<String> {
+    web_sys::window()?.local_storage().ok()??.get_item(SESSION_KEY).ok()?.filter(|s| !s.is_empty())
+}
+
 pub async fn get_async(url: &str, codes: &str) -> Result<Reply, String> {
+    request_async("GET", url, codes).await
+}
+
+pub async fn request_async(method: &str, url: &str, codes: &str) -> Result<Reply, String> {
     let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
     let opts = web_sys::RequestInit::new();
-    opts.set_method("GET");
+    opts.set_method(method);
     let req = web_sys::Request::new_with_str_and_init(url, &opts).map_err(js)?;
     if !codes.is_empty() {
         req.headers().set(livereplay_api::CODES_HEADER, codes).map_err(js)?;
+    }
+    if let Some(s) = session() {
+        req.headers().set(livereplay_api::SESSION_HEADER, &s).map_err(js)?;
     }
     let window = web_sys::window().ok_or("no window")?;
     let resp: web_sys::Response = JsFuture::from(window.fetch_with_request(&req)).await.map_err(|_| "network error".to_string())?.dyn_into().map_err(js)?;

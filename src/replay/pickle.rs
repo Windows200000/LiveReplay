@@ -227,3 +227,17 @@ pub fn loads(b: &[u8]) -> Option<Py> {
         }
     }
 }
+
+/// A pickled value as JSON (dict keys as text; opaque values as null).
+pub fn to_json(p: &Py) -> serde_json::Value {
+    use serde_json::Value;
+    match p {
+        Py::None | Py::Opaque | Py::Bytes(_) => Value::Null,
+        Py::Bool(b) => Value::Bool(*b),
+        Py::Int(i) => Value::from(*i),
+        Py::Float(f) => serde_json::Number::from_f64(*f).map(Value::Number).unwrap_or(Value::Null),
+        Py::Str(s) => Value::String(s.clone()),
+        Py::List(l) => Value::Array(l.iter().map(to_json).collect()),
+        Py::Dict(d) => Value::Object(d.iter().map(|(k, v)| (match k { Py::Str(s) => s.clone(), k => k.int().to_string() }, to_json(v))).collect()),
+    }
+}

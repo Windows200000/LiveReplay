@@ -290,17 +290,6 @@ pub fn learn(results: &[Value]) {
     save_learned(&l);
 }
 
-pub(crate) fn to_json(p: &Py) -> Value {
-    match p {
-        Py::None | Py::Opaque | Py::Bytes(_) => Value::Null,
-        Py::Bool(b) => Value::Bool(*b),
-        Py::Int(i) => Value::from(*i),
-        Py::Float(f) => serde_json::Number::from_f64(*f).map(Value::Number).unwrap_or(Value::Null),
-        Py::Str(s) => Value::String(s.clone()),
-        Py::List(l) => Value::Array(l.iter().map(to_json).collect()),
-        Py::Dict(d) => Value::Object(d.iter().map(|(k, v)| (match k { Py::Str(s) => s.clone(), k => k.int().to_string() }, to_json(v))).collect()),
-    }
-}
 
 fn named(section: &str, l: &[Py], learned: &Learned) -> Option<Map<String, Value>> {
     let key = format!("{section}:{}", checksum(l));
@@ -314,7 +303,7 @@ fn named(section: &str, l: &[Py], learned: &Learned) -> Option<Map<String, Value
                 let n = n.clone()?;
                 let v = match p {
                     Py::None => defaults.and_then(|d| d.get(&n)).cloned().unwrap_or(Value::Null),
-                    p => to_json(p),
+                    p => pickle::to_json(p),
                 };
                 Some((n, v))
             })

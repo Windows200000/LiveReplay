@@ -11,7 +11,9 @@
 //!   viewing code ([`CODES_HEADER`]) or the owner's key, of that player or of a teammate who
 //!   uploads the same battle (both uploads listing each other in [`NewBattle::allies`]). If `gen` is not current, everything is
 //!   sent again; the current generation is in [`GEN_HEADER`].
-//! - `GET /api/live` with [`CODES_HEADER`] -> [`LiveList`]
+//! - `GET /api/live` with [`CODES_HEADER`] and/or [`SESSION_HEADER`] -> [`LiveList`]
+//! - `POST /api/auth/wg/start?realm=EU` K -> [`WgLogin`]; `GET /api/auth/wg/web?realm=EU`: website sign-in
+//!   (redirects to Wargaming, back to `/#wg-session=TOKEN`); `GET|DELETE /api/auth/session` with [`SESSION_HEADER`]
 //! - `POST /api/codes` K: [`NewCode`] -> [`CodeInfo`];  `DELETE /api/codes/{code}` K
 //!   A code shows the live battles uploaded with the key that created it. The server stores only
 //!   a hash of each code, so the code itself says nothing about whose it is.
@@ -50,6 +52,20 @@ use serde::{Deserialize, Serialize};
 pub const KEY_HEADER: &str = "X-Livereplay-Key";
 /// Comma-separated live viewing codes the browser has saved.
 pub const CODES_HEADER: &str = "X-Livereplay-Codes";
+/// A website visitor's Wargaming sign-in (from `/api/auth/wg/web`): live battles of that player and
+/// of their teammates in the same battle can be watched without a viewing code.
+pub const SESSION_HEADER: &str = "X-Livereplay-Session";
+
+/// The website visitor's Wargaming sign-in (`GET /api/auth/session` with [`SESSION_HEADER`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebSession {
+    /// The server offers the Wargaming sign-in.
+    pub enabled: bool,
+    /// Signed-in player as `REALM:name` (empty: not signed in).
+    pub player: String,
+    pub expires: u64,
+}
 /// Generation of a battle's data (changes when the uploader replaced it).
 pub const GEN_HEADER: &str = "X-Livereplay-Gen";
 /// Version of an asset (client version it came from).

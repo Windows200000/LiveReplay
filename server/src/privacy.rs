@@ -19,6 +19,7 @@ pub fn page() -> String {
     };
     let address = env("OPERATOR_ADDRESS").map(|a| format!("<br>{}", esc(&a))).unwrap_or_default();
     let keep = std::env::var("DELETED_KEEP_DAYS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(super::DELETED_KEEP_DAYS);
+    let session_days = super::SESSION_DAYS;
     format!(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -49,6 +50,12 @@ If you prove a player name with the Wargaming login (optional), the server also 
 ID</b>, so nobody else can upload or delete battles as you. The login happens on Wargaming's own website: your password
 never reaches this server, and the sign-in token Wargaming gives back is used once to check the account and then signed
 out, never stored. Deleting your data removes this too.</li>
+<li><b>Signing in on this website with Wargaming</b> (optional, to watch live battles without a viewing code): the
+server keeps a sign-in record of your player name, server (e.g. EU) and Wargaming account ID, and a hash of a random
+sign-in token, for {session_days} days or until you sign out. The token itself is kept only in your browser's local storage
+and sent with the website's requests. As for the app, the login happens on Wargaming's site and no password or
+Wargaming token is stored here. Signed in, you see your own live battles and the live uploads of players who list you
+as a teammate in the same battle.</li>
 <li><b>Live viewing codes:</b> stored only as a hash, with the key that made them and their expiry date. Expired codes are deleted.</li>
 <li><b>Game data</b> (map pictures, 3D models, icons) uploaded by the app from the player's game files, with the hashed
 keys of the apps that sent or confirmed each copy (so that the copy most apps agree on is shown). Votes expire after 120 days.</li>
@@ -60,7 +67,8 @@ To stop abuse (too many requests, mass uploads, guessing viewing codes), the ser
 in memory only: the address is replaced by a salted hash that changes at every restart, never written to disk, and the
 counts are forgotten after at most a day (legitimate interest, Art. 6(1)(f) GDPR, in keeping the service available).
 The website loads nothing from other servers. Your browser keeps your display settings and the viewing codes you entered
-in its local storage; codes are only sent to this server to show you the live battles they unlock.
+in its local storage; codes are only sent to this server to show you the live battles they unlock. If you sign in
+with Wargaming, the sign-in token is kept there too (no cookie); "Sign out" deletes it here and on the server.
 A link to tomato.gg in a player's stats card leaves this site only when you click it.</p>
 
 <h2>Why, and on what legal basis (GDPR)</h2>
@@ -70,16 +78,20 @@ You can withdraw consent at any time by deleting your data (below); this does no
 <li><b>Other players in an uploaded battle:</b> legitimate interest (Art. 6(1)(f) GDPR) in showing and analysing
 World of Tanks battles, as the game itself shows these names and results to everyone in the battle and in replay files.
 You can object at any time (below).</li>
+<li><b>Signing in with Wargaming</b> (app or website): your consent (Art. 6(1)(a) GDPR), given by starting the
+sign-in; withdraw it by signing out or deleting your data. The Wargaming login itself is Wargaming's service under
+Wargaming's privacy policy; this site receives only your account ID and player name from it.</li>
 </ul>
 <p>Battles are public once they are over. While a battle is being played it is only visible with a viewing code
-from the player who uploads it.</p>
+from the player who uploads it, to that player signed in with Wargaming, and to their teammates in the same battle
+signed in with Wargaming.</p>
 
 <h2>How long</h2>
 <p>Battles are kept until the uploader deletes them or a removal request is handled. A battle its uploader deletes
 disappears from the website at once and is erased {keep} days later; until then it is kept only so that a deletion made by
 someone else with the uploader's player name can be undone (legitimate interest, Art. 6(1)(f) GDPR), and is not shown
 or used otherwise. Removal requests handled by the operator are erased at once. Viewing codes are deleted when they expire
-(at most 31 days) or are revoked.</p>
+(at most 31 days) or are revoked. Website sign-ins are deleted when you sign out or after {session_days} days.</p>
 
 <h2>Your rights</h2>
 <p>You have the right to access, rectification, erasure, restriction of processing, data portability and to object

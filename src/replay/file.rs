@@ -24,7 +24,7 @@ fn pickled_results(data: &[u8]) -> Option<serde_json::Value> {
     if !data.starts_with(b"(d") && !data.starts_with(&[0x80]) {
         return None;
     }
-    let v = super::cached_results::to_json(&super::pickle::loads(data)?);
+    let v = super::pickle::to_json(&super::pickle::loads(data)?);
     match v {
         serde_json::Value::Object(_) => Some(serde_json::Value::Array(vec![v])),
         serde_json::Value::Array(_) => Some(v),

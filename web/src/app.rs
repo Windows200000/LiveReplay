@@ -186,6 +186,8 @@ enum Ev {
     Group(u64, Result<BattleList, String>),
     /// Data of another player's upload of the same battle (battle id).
     Other(u64, String, Result<Reply, String>),
+    /// The Wargaming sign-in of this browser.
+    Session(Result<WebSession, String>),
 }
 
 /// A battle being watched: loads info, map and data, then keeps a live battle up to date.
@@ -249,6 +251,9 @@ pub struct WebApp {
     tx: Sender<Ev>,
     rx: Receiver<Ev>,
     codes: Vec<String>,
+    /// Wargaming sign-in (None until the server answered).
+    wg: Option<WebSession>,
+    wg_realm: String,
     code_names: HashMap<String, String>,
     code_input: String,
     code_msg: String,
@@ -281,6 +286,22 @@ impl WebApp {
         livereplay::viewer::theme::apply(&cc.egui_ctx);
         livereplay::viewer::player::apply_ui_scale(&cc.egui_ctx, livereplay::viewer::settings::ViewerSettings::load().ui_scale);
         let (tx, rx) = channel();
+        // Back from Wargaming's login: the sign-in arrives in the address's fragment.
+        if let Some(w) = web_sys::window() {
+            let hash = w.location().hash().unwrap_or_default();
+            if let Some(tok) = hash.strip_prefix("#wg-session=") {
+                if let Some(s) = storage() {
+                    let _ = s.set_item(fetch::SESSION_KEY, tok);
+                }
+                if let Ok(h) = w.history() {
+                    let path = w.location().pathname().unwrap_or_else(|_| "/".into());
+                    let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&path));
+                }
+            }
+        }
+        fetch::get(&cc.egui_ctx, "/api/auth/session".into(), String::new(), tx.clone(), |r| {
+            Ev::Session(r.and_then(|r| if r.ok() { serde_json::from_slice(&r.body).map_err(|e| e.to_string()) } else { Err(r.text()) }))
+        });
         let codes = storage()
             .and_then(|s| s.get_item(CODES_KEY).ok().flatten())
             .map(|v| v.split(',').map(normalize_code).filter(|c| !c.is_empty()).collect())
@@ -289,6 +310,8 @@ impl WebApp {
             tx,
             rx,
             codes,
+            wg: None,
+            wg_realm: "EU".into(),
             code_names: HashMap::new(),
             code_input: String::new(),
             code_msg: String::new(),
@@ -427,6 +450,17 @@ impl WebApp {
     fn handle(&mut self, ctx: &egui::Context, ev: Ev) {
         let codes = self.codes_header();
         match ev {
+            Ev::Session(r) => {
+                let s = r.unwrap_or_default();
+                if s.player.is_empty() {
+                    // Expired or signed out elsewhere.
+                    if let Some(st) = storage() {
+                        let _ = st.remove_item(fetch::SESSION_KEY);
+                    }
+                }
+                self.wg = Some(s);
+                self.next_live = 0.0;
+            }
             Ev::List(r) => {
                 self.list_loading = false;
                 match r {
@@ -623,7 +657,8 @@ impl WebApp {
     fn battles_page(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
         let t = ctx.input(|i| i.time);
-        if t >= self.next_live && !self.live_loading && !self.codes.is_empty() {
+        let signed_in = self.wg.as_ref().is_some_and(|w| !w.player.is_empty());
+        if t >= self.next_live && !self.live_loading && (!self.codes.is_empty() || signed_in) {
             self.next_live = t + LIVE_LIST_SECS;
             self.load_live(ctx);
         }
@@ -633,7 +668,7 @@ impl WebApp {
             self.list_quiet = true;
         }
         // Wake up for whichever refresh is due next.
-        let next = if self.codes.is_empty() { self.next_list } else { self.next_list.min(self.next_live) };
+        let next = if self.codes.is_empty() && !signed_in { self.next_list } else { self.next_list.min(self.next_live) };
         ctx.request_repaint_after(std::time::Duration::from_secs_f64((next - t).clamp(0.2, LIST_SECS)));
         if let Some(at) = self.filter_changed_at {
             if t - at > 0.4 {
@@ -687,6 +722,38 @@ impl WebApp {
                         }
                     }
                 });
+                if let Some(w) = self.wg.clone().filter(|w| w.enabled) {
+                    ui.horizontal_wrapped(|ui| {
+                        if w.player.is_empty() {
+                            egui::ComboBox::from_id_salt("wg_realm").width(70.0).selected_text(self.wg_realm.clone()).show_ui(ui, |ui| {
+                                for r in ["EU", "NA", "ASIA"] {
+                                    ui.selectable_value(&mut self.wg_realm, r.to_string(), r);
+                                }
+                            });
+                            if ui.button("Sign in with Wargaming").on_hover_text("Watch your own live battles and those of your teammates in the same battle, without a code. The login happens on Wargaming's site.").clicked() {
+                                if let Some(w) = web_sys::window() {
+                                    let _ = w.location().set_href(&format!("/api/auth/wg/web?realm={}", self.wg_realm));
+                                }
+                            }
+                        } else {
+                            let (realm, name) = w.player.split_once(':').unwrap_or(("", &w.player));
+                            ui.label(RichText::new(format!("Signed in with Wargaming: {name} ({realm})")).color(Color32::from_rgb(140, 220, 140)))
+                                .on_hover_text("Your live battles and your teammates' live uploads of the same battle are shown below");
+                            if ui.small_button("Sign out").clicked() {
+                                let ctx = ui.ctx().clone();
+                                let tx = self.tx.clone();
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    let _ = fetch::request_async("DELETE", "/api/auth/session", "").await;
+                                    if let Some(st) = storage() {
+                                        let _ = st.remove_item(fetch::SESSION_KEY);
+                                    }
+                                    let _ = tx.send(Ev::Session(Ok(WebSession { enabled: true, ..Default::default() })));
+                                    ctx.request_repaint();
+                                });
+                            }
+                        }
+                    });
+                }
                 if !self.code_names.is_empty() || self.codes.is_empty() {
                     self.code_msg.clear();
                 }
@@ -694,7 +761,9 @@ impl WebApp {
                     ui.label(RichText::new(&self.code_msg).color(Color32::from_gray(150)));
                 }
                 if self.live.is_empty() {
-                    let hint = if self.codes.is_empty() {
+                    let hint = if self.codes.is_empty() && signed_in {
+                        "You and your teammates are not in a battle uploaded live right now."
+                    } else if self.codes.is_empty() {
                         "To watch someone's battles while they play, ask them for a viewing code (LiveReplay app > Settings)."
                     } else {
                         "None of your players is in a battle right now."
