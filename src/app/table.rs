@@ -61,6 +61,12 @@ pub fn compare(a: &ReplayInfo, b: &ReplayInfo, c: usize) -> std::cmp::Ordering {
     }
 }
 
+/// Icon of each column (header and column chooser).
+fn col_icon(c: usize) -> theme::Icon {
+    use theme::Icon::*;
+    [Player, Tank, Map, Mode, Date, Result, Damage, Assist, Blocked, Kills, Spotted, Shots, Hits, Pens, Xp, Credits, Received, Clock, Server, Version][c]
+}
+
 /// Row tint by result: light green for a win, light red for a loss.
 fn result_tint(r: &ReplayInfo) -> Option<Color32> {
     match r.outcome {
@@ -138,6 +144,8 @@ pub struct Table {
     search: [String; NCOLS],
     /// Filter menu that was just opened: its search field takes the keyboard.
     focus_search: Option<usize>,
+    /// Column that was right-clicked (the open context menu stays about it while the mouse moves).
+    menu_col: usize,
 }
 
 pub enum Action {
@@ -258,12 +266,31 @@ impl Table {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} of {} replays", visible.len(), replays.len())).color(theme::MUTED));
             ui.menu_button("Columns", |ui| {
-                for c in 0..NCOLS {
-                    let mut on = self.is_shown(c);
-                    if ui.checkbox(&mut on, COLUMNS[c]).changed() {
-                        self.set_shown(c, on);
+                ui.label(RichText::new("Click to show or hide").small().color(theme::MUTED));
+                // Chips: a filled, outlined box when shown, a plain one when hidden.
+                egui::Grid::new("column_chips").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
+                    for c in 0..NCOLS {
+                        let on = self.is_shown(c);
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(130.0, 26.0), Sense::click());
+                        let p = ui.painter();
+                        let (fill, stroke, text) = if on {
+                            (theme::ACCENT.gamma_multiply(0.35), Stroke::new(1.5, theme::ACCENT), theme::TEXT)
+                        } else if resp.hovered() {
+                            (theme::CARD_HOVER, Stroke::new(1.0, Color32::from_gray(80)), Color32::from_gray(190))
+                        } else {
+                            (Color32::from_gray(30), Stroke::new(1.0, Color32::from_gray(55)), theme::MUTED)
+                        };
+                        p.rect(r, 5.0, fill, stroke, egui::StrokeKind::Inside);
+                        theme::icon(p, Rect::from_center_size(Pos2::new(r.left() + 15.0, r.center().y), Vec2::splat(14.0)), col_icon(c), text);
+                        p.text(Pos2::new(r.left() + 28.0, r.center().y), egui::Align2::LEFT_CENTER, COLUMNS[c], egui::FontId::proportional(13.0), text);
+                        if resp.clicked() {
+                            self.set_shown(c, !on);
+                        }
+                        if c % 2 == 1 {
+                            ui.end_row();
+                        }
                     }
-                }
+                });
                 ui.separator();
                 if ui.button("Reset to default").clicked() {
                     self.shown.clear();
@@ -290,8 +317,11 @@ impl Table {
                 let label_rect = Rect::from_min_max(cell_rect.min, Pos2::new(funnel_rect.left() - 2.0, cell_rect.max.y));
                 let active = sort.0 == c;
                 let arrow = if !active { "" } else if sort.1 { " \u{2B07}" } else { " \u{2B06}" };
-                let label = egui::Button::selectable(active, RichText::new(format!("{name}{arrow}")).strong());
-                if ui.put(label_rect, label).on_hover_text("Sort").clicked() {
+                let label = egui::Button::selectable(active, RichText::new(format!("     {name}{arrow}")).strong());
+                let resp = ui.put(label_rect, label).on_hover_text("Sort");
+                let icon_x = resp.rect.center().x - ui.painter().layout_no_wrap(format!("     {name}{arrow}"), egui::FontId::proportional(14.0), Color32::WHITE).size().x / 2.0 + 8.0;
+                theme::icon(ui.painter(), Rect::from_center_size(Pos2::new(icon_x, resp.rect.center().y), Vec2::splat(13.0)), col_icon(c), if active { theme::TEXT } else { theme::MUTED });
+                if resp.clicked() {
                     action = Action::Sort(c, if active { !sort.1 } else { c == DATE || is_num(c) });
                 }
                 let resp = ui.interact(funnel_rect, ui.scope_id().with(("filter", c)), Sense::click()).on_hover_text("Filter");
@@ -366,7 +396,10 @@ impl Table {
                     if resp.double_clicked() {
                         action = Action::Open(info.path.clone());
                     }
-                    let col = hovered_col.unwrap_or(0);
+                    if resp.secondary_clicked() {
+                        self.menu_col = hovered_col.unwrap_or(0);
+                    }
+                    let col = self.menu_col;
                     resp.context_menu(|ui| {
                         *selected = Some(idx);
                         let value = cell(info, col);

@@ -175,6 +175,14 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   sign-ins put in place: own and teammate visible, enemy, other realm and no sign-in refused, sign-out works. The
   privacy policy says what is stored (name, realm, account id, token hash, 30 days), where the token lives (local
   storage, no cookie), the legal basis (consent) and who sees live battles now.
+- R14 (user): the app asks for the Wargaming sign-in at every start until this PC's name is proven (only way out:
+  server unreachable), then on the first start the upload question with a small grey "No" and a big blue "Upload my
+  battles". Status: done in code; shows once the server has `WG_APP_ID` (the app skips it while the server has no
+  sign-in).
+- R15 (user): column chooser without tick boxes: chips with a coloured, outlined box when shown; icons for every
+  column (chooser and headers). Status: done in code.
+- R16 (user): the replay list's right-click menu stays about the column that was right-clicked (it followed the
+  mouse while open). Status: done in code.
 - R13 (user): uploading only with a Wargaming-linked name; signing in moves all battles under that name to the
   signed-in key. Status: done in code (server refuses battle and game-data uploads from keys without a proven name
   whenever `WG_APP_ID` is set; tested on a local server: unverified key 403, verified key accepted). Needs the

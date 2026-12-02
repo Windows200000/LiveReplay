@@ -46,6 +46,8 @@ pub struct App {
     in_progress_checked: f64,
     /// The consent dialog is the first-start question.
     consent_first: bool,
+    /// First start: link the Wargaming account before the upload question.
+    gate: Gate,
     /// "Delete all my data" was clicked once (asks again before deleting).
     confirm_delete: bool,
     /// Settings: this PC's battles on the server (loaded on request), for deleting single ones.
@@ -114,8 +116,11 @@ impl Default for App {
             code_days: 7,
             code_rx: None,
             code_msg: String::new(),
-            consent: first_ask.then(Vec::new),
+            // First start: the Wargaming sign-in first (if the server has it), then the upload question.
+            consent: None,
             consent_first: first_ask,
+            // Every start until this PC's player name is proven with Wargaming.
+            gate: Gate::start(cfg.upload_key.clone()),
             ui_scale: crate::viewer::settings::ViewerSettings::load().ui_scale,
             in_progress: Default::default(),
             in_progress_loading: Default::default(),
@@ -402,6 +407,99 @@ impl App {
         }
     }
 
+    /// First start: link the Wargaming account (uploads need it), then ask about uploading.
+    fn gate_window(&mut self, ctx: &egui::Context) {
+        // Answers from the background.
+        match &self.gate {
+            Gate::Checking(rx) => match rx.try_recv() {
+                Ok(Ok(true)) => self.gate = Gate::Done,
+                Ok(Ok(false)) => self.gate = Gate::NeedLogin(String::new()),
+                Ok(Err(e)) => self.gate = Gate::Offline(e),
+                Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+            },
+            Gate::Waiting(rx) => match rx.try_recv() {
+                Ok(Ok(v)) => {
+                    self.verified = Some(v);
+                    self.gate = Gate::Done;
+                }
+                Ok(Err(e)) => self.gate = Gate::NeedLogin(e),
+                Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(300)),
+            },
+            _ => {}
+        }
+        if matches!(self.gate, Gate::Done) {
+            // On to the upload question (asked once, on the first start).
+            self.gate = Gate::Off;
+            if self.consent_first {
+                self.consent = Some(Vec::new());
+            }
+            return;
+        }
+        if matches!(self.gate, Gate::Off) {
+            return;
+        }
+        let blue = Color32::from_rgb(38, 112, 226);
+        let mut action = None;
+        egui::Window::new("Link your Wargaming account").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.add(egui::Label::new("To upload battles to wot.arne.my, LiveReplay first needs to know that your player name is yours: sign in with your Wargaming account. Then only you can upload or delete battles under your name.").wrap());
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new("The sign-in happens on Wargaming's own website in your browser; your password never reaches LiveReplay.").color(Color32::from_gray(170))).wrap());
+            ui.add_space(10.0);
+            match &self.gate {
+                Gate::Checking(_) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Contacting wot.arne.my...");
+                    });
+                }
+                Gate::Waiting(_) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Finish the sign-in in your browser...");
+                    });
+                }
+                Gate::NeedLogin(msg) => {
+                    if !msg.is_empty() {
+                        ui.label(RichText::new(msg).color(Color32::from_rgb(255, 120, 110)));
+                        ui.add_space(4.0);
+                    }
+                    ui.vertical_centered(|ui| {
+                        if ui.add(egui::Button::new(RichText::new("Sign in with Wargaming").color(Color32::WHITE).strong().size(15.0)).fill(blue).min_size(egui::vec2(240.0, 38.0))).clicked() {
+                            action = Some(true);
+                        }
+                    });
+                }
+                Gate::Offline(e) => {
+                    ui.label(RichText::new(format!("wot.arne.my can't be reached right now ({e}).")).color(Color32::from_rgb(255, 120, 110)));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Try again").clicked() {
+                            action = Some(true);
+                        }
+                        // Nothing can be uploaded without the server anyway; asked again at the next start.
+                        if ui.add(egui::Button::new(RichText::new("Continue without uploading").small().color(Color32::from_gray(190))).fill(Color32::from_gray(60))).clicked() {
+                            action = Some(false);
+                        }
+                    });
+                }
+                _ => {}
+            }
+        });
+        match action {
+            Some(true) if matches!(self.gate, Gate::Offline(_)) => self.gate = Gate::start(self.cfg.upload_key.clone()),
+            Some(true) => {
+                let rx = wg_login_thread(ctx.clone(), self.cfg.upload_key.clone(), self.cfg.game_dir.clone(), 0);
+                self.gate = Gate::Waiting(rx);
+            }
+            Some(false) => {
+                self.gate = Gate::Off;
+                self.consent_first = false;
+            }
+            None => {}
+        }
+    }
+
     /// Asked once before anything is uploaded.
     fn consent_window(&mut self, ctx: &egui::Context) {
         if self.consent.is_none() {
@@ -420,11 +518,10 @@ impl App {
             ui.hyperlink_to("Privacy policy", upload::privacy_url());
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                // Grey "no" on the left, blue "yes" on the right.
-                let size = egui::vec2(130.0, 32.0);
-                no = ui.add(egui::Button::new(RichText::new("Don't upload").color(Color32::from_gray(225))).fill(Color32::from_gray(68)).min_size(size)).clicked();
+                // Small grey "no" on the left, big blue "yes" on the right.
+                no = ui.add(egui::Button::new(RichText::new("No").small().color(Color32::from_gray(200))).fill(Color32::from_gray(60)).min_size(egui::vec2(60.0, 24.0))).clicked();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    yes = ui.add(egui::Button::new(RichText::new("Upload").color(Color32::WHITE).strong()).fill(Color32::from_rgb(38, 112, 226)).min_size(size)).clicked();
+                    yes = ui.add(egui::Button::new(RichText::new("Upload my battles").color(Color32::WHITE).strong().size(15.0)).fill(Color32::from_rgb(38, 112, 226)).min_size(egui::vec2(200.0, 38.0))).clicked();
                 });
             });
         });
@@ -628,31 +725,11 @@ impl App {
                     }
                     if ui.add_enabled(self.code_rx.is_none(), egui::Button::new("Sign in with Wargaming")).on_hover_text("Opens Wargaming's own login page in your browser; your password never reaches LiveReplay").clicked() {
                         let (tx, rx) = mpsc::channel();
-                        let key = draft.upload_key.clone();
-                        let game_dir = draft.game_dir.clone();
-                        let before = self.verified.clone().unwrap_or_default();
-                        let ctx = ui.ctx().clone();
+                        let before = self.verified.as_ref().map_or(0, |v| v.len());
+                        let inner = wg_login_thread(ui.ctx().clone(), draft.upload_key.clone(), draft.game_dir.clone(), before);
                         std::thread::spawn(move || {
-                            let realm = crate::gamedata::find_game_dir(&game_dir).map(crate::gamedata::GameData::new).map(|g| g.realm()).unwrap_or_else(|| "EU".into());
-                            match upload::wg_login(&key, &realm) {
-                                Ok(url) => {
-                                    ctx.open_url(egui::OpenUrl::new_tab(url));
-                                    // Wait for the login to finish in the browser (up to 15 minutes).
-                                    for _ in 0..300 {
-                                        std::thread::sleep(std::time::Duration::from_secs(3));
-                                        if let Ok(v) = upload::verified_names(&key) {
-                                            if v.len() > before.len() {
-                                                let _ = tx.send(Ok(CodeOp::Verified(v)));
-                                                ctx.request_repaint();
-                                                return;
-                                            }
-                                        }
-                                    }
-                                    let _ = tx.send(Err("Wargaming sign-in not finished".into()));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(Err(e));
-                                }
+                            if let Ok(r) = inner.recv() {
+                                let _ = tx.send(r.map(CodeOp::Verified));
                             }
                         });
                         self.code_rx = Some(rx);
@@ -830,6 +907,55 @@ impl App {
     }
 }
 
+/// First-start Wargaming sign-in (before the upload question).
+enum Gate {
+    Off,
+    /// Asking the server whether it has the sign-in and whether this PC is signed in already
+    /// (true: nothing to do).
+    Checking(mpsc::Receiver<Result<bool, String>>),
+    /// Waiting for the sign-in (error of the last try, if any).
+    NeedLogin(String),
+    Waiting(mpsc::Receiver<Result<Vec<String>, String>>),
+    Offline(String),
+    Done,
+}
+
+impl Gate {
+    fn start(key: String) -> Gate {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let r = upload::server_info().and_then(|i| if !i.wg_login { Ok(true) } else { upload::verified_names(&key).map(|v| !v.is_empty()) });
+            let _ = tx.send(r);
+        });
+        Gate::Checking(rx)
+    }
+}
+
+/// Sign in with Wargaming: open Wargaming's login page for this PC's key and wait (up to 15
+/// minutes) until the server has more proven names than `before`; the answer arrives on the receiver.
+fn wg_login_thread(ctx: egui::Context, key: String, game_dir: String, before: usize) -> mpsc::Receiver<Result<Vec<String>, String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let realm = crate::gamedata::find_game_dir(&game_dir).map(crate::gamedata::GameData::new).map(|g| g.realm()).unwrap_or_else(|| "EU".into());
+        let r = (|| {
+            let url = upload::wg_login(&key, &realm)?;
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+            for _ in 0..300 {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                if let Ok(v) = upload::verified_names(&key) {
+                    if v.len() > before {
+                        return Ok(v);
+                    }
+                }
+            }
+            Err("The Wargaming sign-in was not finished. Try again.".to_string())
+        })();
+        let _ = tx.send(r);
+        ctx.request_repaint();
+    });
+    rx
+}
+
 /// What "Update and restart" does.
 const UPDATE_HINT: &str = "Downloads the new version from the LiveReplay releases on GitHub, checks it and restarts \
 LiveReplay with it (a battle being uploaded live continues after the restart)";
@@ -965,6 +1091,7 @@ impl eframe::App for App {
         crate::viewer::player::apply_ui_scale(ctx, self.ui_scale);
         self.library_page(ui);
         self.settings_window(ctx);
+        self.gate_window(ctx);
         self.consent_window(ctx);
     }
 }

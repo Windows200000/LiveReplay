@@ -80,6 +80,18 @@ pub enum Icon {
     Clock,
     /// A shell (shots seen).
     Shell,
+    // Replay list columns (vector only; not part of `ALL`, which numbers the client icons).
+    Player,
+    Tank,
+    Map,
+    Mode,
+    Date,
+    Result,
+    Credits,
+    Server,
+    Version,
+    Pens,
+    Hits,
 }
 
 impl Icon {
@@ -198,6 +210,97 @@ pub fn icon(painter: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
             painter.circle_stroke(c, s * 0.85, st);
             painter.line_segment([c, c - Vec2::new(0.0, s * 0.55)], st);
             painter.line_segment([c, c + Vec2::new(s * 0.4, 0.0)], st);
+        }
+        Icon::Player => {
+            // head and shoulders
+            painter.circle_filled(c - Vec2::new(0.0, s * 0.38), s * 0.36, color);
+            painter.add(Shape::convex_polygon(
+                vec![c + Vec2::new(-s * 0.8, s * 0.9), c + Vec2::new(s * 0.8, s * 0.9), c + Vec2::new(s * 0.55, s * 0.15), c + Vec2::new(-s * 0.55, s * 0.15)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Tank => {
+            // hull, turret, gun
+            painter.rect_filled(Rect::from_center_size(c + Vec2::new(0.0, s * 0.35), Vec2::new(s * 1.7, s * 0.6)), s * 0.25, color);
+            painter.rect_filled(Rect::from_center_size(c + Vec2::new(-s * 0.15, -s * 0.15), Vec2::new(s * 0.8, s * 0.45)), s * 0.15, color);
+            painter.line_segment([c + Vec2::new(s * 0.2, -s * 0.2), c + Vec2::new(s, -s * 0.45)], st);
+        }
+        Icon::Map => {
+            // folded map
+            let pts = vec![
+                c + Vec2::new(-s * 0.9, -s * 0.6),
+                c + Vec2::new(-s * 0.3, -s * 0.85),
+                c + Vec2::new(s * 0.3, -s * 0.6),
+                c + Vec2::new(s * 0.9, -s * 0.85),
+                c + Vec2::new(s * 0.9, s * 0.6),
+                c + Vec2::new(s * 0.3, s * 0.85),
+                c + Vec2::new(-s * 0.3, s * 0.6),
+                c + Vec2::new(-s * 0.9, s * 0.85),
+            ];
+            painter.add(Shape::closed_line(pts, st));
+            painter.line_segment([c + Vec2::new(-s * 0.3, -s * 0.85), c + Vec2::new(-s * 0.3, s * 0.6)], st);
+            painter.line_segment([c + Vec2::new(s * 0.3, -s * 0.6), c + Vec2::new(s * 0.3, s * 0.85)], st);
+        }
+        Icon::Mode => {
+            // flag
+            painter.line_segment([c + Vec2::new(-s * 0.6, -s * 0.9), c + Vec2::new(-s * 0.6, s * 0.9)], st);
+            painter.add(Shape::convex_polygon(vec![c + Vec2::new(-s * 0.6, -s * 0.9), c + Vec2::new(s * 0.8, -s * 0.5), c + Vec2::new(-s * 0.6, -s * 0.1)], color, Stroke::NONE));
+        }
+        Icon::Date => {
+            // calendar
+            let r = Rect::from_center_size(c + Vec2::new(0.0, s * 0.1), Vec2::new(s * 1.6, s * 1.4));
+            painter.rect_stroke(r, s * 0.15, st, egui::StrokeKind::Middle);
+            painter.line_segment([Pos2::new(r.left(), r.top() + s * 0.4), Pos2::new(r.right(), r.top() + s * 0.4)], st);
+            for dx in [-0.4, 0.4] {
+                painter.line_segment([c + Vec2::new(dx * s, -s * 0.85), c + Vec2::new(dx * s, -s * 0.45)], st);
+            }
+        }
+        Icon::Result => {
+            // trophy cup
+            painter.add(Shape::convex_polygon(
+                vec![c + Vec2::new(-s * 0.7, -s * 0.85), c + Vec2::new(s * 0.7, -s * 0.85), c + Vec2::new(s * 0.45, s * 0.05), c + Vec2::new(-s * 0.45, s * 0.05)],
+                color,
+                Stroke::NONE,
+            ));
+            painter.line_segment([c + Vec2::new(0.0, s * 0.05), c + Vec2::new(0.0, s * 0.6)], st);
+            painter.line_segment([c + Vec2::new(-s * 0.5, s * 0.8), c + Vec2::new(s * 0.5, s * 0.8)], st);
+        }
+        Icon::Credits => {
+            // coin
+            painter.circle_stroke(c, s * 0.85, st);
+            painter.circle_stroke(c, s * 0.45, st);
+        }
+        Icon::Server => {
+            // globe
+            painter.circle_stroke(c, s * 0.85, st);
+            painter.line_segment([c - Vec2::new(s * 0.85, 0.0), c + Vec2::new(s * 0.85, 0.0)], st);
+            let pts: Vec<Pos2> = (0..=16).map(|i| {
+                let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 16.0;
+                c + Vec2::new(a.cos() * s * 0.4, a.sin() * s * 0.85)
+            }).collect();
+            painter.add(Shape::line(pts.clone(), st));
+            painter.add(Shape::line(pts.iter().map(|p| Pos2::new(2.0 * c.x - p.x, p.y)).collect(), st));
+        }
+        Icon::Version => {
+            // tag
+            painter.add(Shape::closed_line(
+                vec![c + Vec2::new(-s * 0.9, -s * 0.5), c + Vec2::new(s * 0.4, -s * 0.5), c + Vec2::new(s * 0.9, 0.0), c + Vec2::new(s * 0.4, s * 0.5), c + Vec2::new(-s * 0.9, s * 0.5)],
+                st,
+            ));
+            painter.circle_filled(c + Vec2::new(s * 0.35, 0.0), s * 0.13, color);
+        }
+        Icon::Hits => {
+            // target with a hit in the middle
+            painter.circle_stroke(c, s * 0.85, st);
+            painter.circle_stroke(c, s * 0.45, st);
+            painter.circle_filled(c, s * 0.15, color);
+        }
+        Icon::Pens => {
+            // arrow through a plate
+            painter.line_segment([c + Vec2::new(s * 0.1, -s * 0.9), c + Vec2::new(s * 0.1, s * 0.9)], Stroke::new(st.width * 1.6, color));
+            painter.line_segment([c - Vec2::new(s * 0.9, 0.0), c + Vec2::new(s * 0.8, 0.0)], st);
+            painter.add(Shape::convex_polygon(vec![c + Vec2::new(s * 0.95, 0.0), c + Vec2::new(s * 0.5, -s * 0.3), c + Vec2::new(s * 0.5, s * 0.3)], color, Stroke::NONE));
         }
     }
 }
