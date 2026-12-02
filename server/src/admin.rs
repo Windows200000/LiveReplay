@@ -18,24 +18,28 @@ button { cursor: pointer; } button.danger { border-color: #a44; color: #f99; }
 table { border-collapse: collapse; width: 100%; } td, th { text-align: left; padding: 3px 8px; border-bottom: 1px solid #333; }
 code { background: #2a2c30; padding: 1px 4px; border-radius: 3px; } #out { white-space: pre-wrap; color: #8fd14f; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
-.muted { color: #888; }
+.muted { color: #888; } [hidden] { display: none !important; }
 </style></head><body><main>
 <h1>LiveReplay admin</h1>
-<div class="row"><input id="token" type="password" placeholder="ADMIN_TOKEN" size="40"><button id="load">Load overview</button></div>
+<form id="login" class="row"><input id="token" type="password" placeholder="ADMIN_TOKEN" size="40" autocomplete="current-password"><button type="submit">Sign in</button></form>
 <div id="out"></div>
 
+<div id="tools" hidden>
+<div class="row"><button id="logout">Sign out</button><button id="load">Reload overview</button></div>
 <h2>Remove</h2>
 <div class="row"><input id="battle" placeholder="battle id or link" size="30"><button id="del-battle" class="danger">Delete battle</button>
 <button id="block-battle" class="danger">Block its uploader (and delete all they uploaded)</button></div>
 <div class="row"><input id="player" placeholder="EU:playername (or just the name: every server)" size="30">
 <button id="del-player" class="danger">Delete this player's uploads, free the name</button>
 <label><input id="everywhere" type="checkbox"> also battles others uploaded that the player is in (objection)</label></div>
-<div class="row"><button id="block-player" class="danger">Block the key that owns this name (and delete all it uploaded)</button></div>
+<div class="row"><button id="block-player" class="danger">Block the key that owns this name (and delete all it uploaded)</button>
+<button id="merge-player">Give every battle under this name to its proven owner (EU:name)</button></div>
 <div class="row"><input id="asset" placeholder="asset name, e.g. map-10_hills" size="30"><button id="del-asset" class="danger">Delete asset (apps upload it again)</button>
 <button id="del-assets" class="danger">Delete ALL shared game data</button></div>
 
 <h2>Overview</h2>
-<div id="overview" class="muted">Enter the token and load.</div>
+<div id="overview" class="muted"></div>
+</div>
 </main><script src="/admin.js"></script></body></html>
 "#;
 
@@ -45,7 +49,6 @@ const tok = $("token");
 try { tok.value = sessionStorage.getItem("lr-admin") || ""; } catch (e) {}
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 async function call(method, path) {
-  try { sessionStorage.setItem("lr-admin", tok.value); } catch (e) {}
   const r = await fetch(path, { method, headers: { "X-Livereplay-Admin": tok.value } });
   const t = await r.text();
   if (!r.ok) throw new Error(r.status + " " + t);
@@ -61,9 +64,23 @@ function table(head, rows) {
   return "<table><tr>" + head.map((h) => "<th>" + esc(h) + "</th>").join("") + "</tr>" +
     rows.map((r) => "<tr>" + r.map((c) => "<td>" + c + "</td>").join("") + "</tr>").join("") + "</table>";
 }
+// Nothing but the sign-in is shown until the server accepts the token.
+function signedIn(on) {
+  $("tools").hidden = !on;
+  $("login").hidden = on;
+  if (!on) $("overview").innerHTML = "";
+}
 async function load() {
   let o;
-  try { o = await call("GET", "/api/admin/overview"); } catch (e) { say(e.message); return; }
+  try { o = await call("GET", "/api/admin/overview"); } catch (e) {
+    signedIn(false);
+    try { sessionStorage.removeItem("lr-admin"); } catch (x) {}
+    say(e.message.startsWith("403") ? "Wrong token." : e.message);
+    return;
+  }
+  signedIn(true);
+  try { sessionStorage.setItem("lr-admin", tok.value); } catch (e) {}
+  say("");
   const mb = (b) => (b / 1048576).toFixed(1);
   let h = `<p>${o.battles} battles (${o.live} live, ${o.empty} without data), ${o.assets} assets, ${o.claims} player names, ` +
     `${o.codes} viewing codes, ${mb(o.bytes)} MB stored, ${o.blocked.length} blocked keys.</p>`;
@@ -83,7 +100,19 @@ async function load() {
   h += "<h2>Blocked keys</h2>" + (o.blocked.length ? table(["key", ""], o.blocked.map((k) => [`<code>${esc(k)}</code>`, `<button data-unblock="${esc(k)}">unblock</button>`])) : "<p class=muted>none</p>");
   $("overview").innerHTML = h;
 }
+$("login").addEventListener("submit", (e) => { e.preventDefault(); load(); });
 $("load").addEventListener("click", load);
+$("logout").addEventListener("click", () => {
+  tok.value = "";
+  try { sessionStorage.removeItem("lr-admin"); } catch (e) {}
+  signedIn(false);
+  say("");
+});
+$("merge-player").addEventListener("click", () => {
+  const p = $("player").value.trim();
+  act("POST", "/api/admin/players/" + encodeURIComponent(p) + "/merge", "Give every battle under " + p + " to its proven owner");
+});
+if (tok.value) load();
 $("del-battle").addEventListener("click", () => act("DELETE", "/api/admin/battles/" + encodeURIComponent(battleId()), "Delete battle " + battleId()));
 $("block-battle").addEventListener("click", () => act("POST", "/api/admin/block?battle=" + encodeURIComponent(battleId()), "Block the uploader of " + battleId()));
 $("del-player").addEventListener("click", () => {
