@@ -804,9 +804,14 @@ impl Worker {
         // sent): only the result numbers are sent, no new upload.
         let mut added = 0;
         for (id, e) in result_matches(&mine, &local) {
-            let q = format!("/api/battles/{id}/frames?finish=1{}", result_query(Some(e)));
-            if post_bytes(&self.cfg.upload_key, &q, &[]).is_ok() {
-                added += 1;
+            // `damage=..&outcome=..&stats=..` (the query starts with '&').
+            let q = format!("/api/battles/{id}/results?{}", result_query(Some(e)).trim_start_matches('&'));
+            match post_bytes(&self.cfg.upload_key, &q, &[]) {
+                Ok(_) => added += 1,
+                Err(e) => {
+                    self.say(format!("Adding results to a battle on the server failed: {e}"));
+                    break;
+                }
             }
         }
         if added > 0 {

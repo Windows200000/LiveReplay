@@ -1296,6 +1296,33 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
             }
         }
         (Method::Post, ["api", "battles", id, "frames"]) => frames(app, rq, v, id, q),
+        // The uploader's results for a battle already on the server (no new battle data): for battles
+        // uploaded before results were sent, or whose results the game wrote later.
+        (Method::Post, ["api", "battles", id, "results"]) => {
+            let owner = match uploader(app, rq) {
+                Ok(o) => o,
+                Err(e) => return e,
+            };
+            let mut st = app.st();
+            let Some(s) = st.battles.get_mut(*id) else { return Reply::err(404, "not found") };
+            if s.owner != owner {
+                return Reply::err(403, "not yours");
+            }
+            if let Some(d) = query(q, "damage").and_then(|d| d.parse::<i64>().ok()) {
+                Arc::make_mut(&mut s.info).damage = d.clamp(-1, 1_000_000);
+            }
+            if let Some(o) = query(q, "outcome") {
+                Arc::make_mut(&mut s.info).outcome = o.parse::<u8>().ok().filter(|o| *o <= 2);
+            }
+            if let Some(x) = query(q, "stats") {
+                Arc::make_mut(&mut s.info).stats = parse_stats(&x);
+            }
+            let s = s.clone();
+            st.epoch += 1;
+            drop(st);
+            app.save_battle(&s);
+            Reply::json(&s.info)
+        }
         (Method::Put, ["api", "battles", id, "replay"]) => put_replay(app, rq, v, id),
         (Method::Get, ["api", "battles", id, "replay"]) => {
             // Only for the uploader (GDPR access); never public.

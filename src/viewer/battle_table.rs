@@ -83,8 +83,8 @@ const NUM_FIRST: usize = 6;
 const NUM_LAST: usize = 17;
 const LIFETIME: usize = 17;
 /// Shown until the user chooses (the original columns plus Result).
-/// Player/uploaders, tank, map, mode, date, damage, assisted, blocked, kills, XP, credits.
-const DEFAULT_SHOWN: [usize; 11] = [0, 1, 2, 3, 4, 6, 7, 8, 9, 14, 15];
+/// Player/uploaders, tank, map, mode, date, result, damage, assisted, blocked, kills, XP, credits.
+const DEFAULT_SHOWN: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15];
 
 fn is_num(c: usize) -> bool {
     (NUM_FIRST..=NUM_LAST).contains(&c)
