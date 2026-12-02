@@ -143,8 +143,12 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
 - R2 (user): statistics of unfinished battles (left early, interrupted, in progress) must never say 0 when the value is
   unknown: show "-". Investigate ways to still get the real numbers (how other replay parsers and the tomato.gg mod
   handle replays without a results block). Amended (user): no rough values of our own, "-" for now or the real results. Status: "-" done (-1 = unknown in the app's list, the upload and the website
-  list; old index rebuilt); still open: research better sources for the numbers (replay packets of the recorder's own
-  shots, the game's `battle_results` cache is already used).
+  list; old index rebuilt); research done (wotdecoder, the most thorough open-source replay decoder): a replay left early has no results
+  block; the game keeps the results only in its `battle_results/*.dat` cache (deleted at the next game start; wotdecoder
+  also backs these up at game start, as we do), and rewrites the replay with the results appended when the player opens
+  the battle-result screen. Other parsers (wotreplay-parser) only decode packets (positions, health, shots), no totals.
+  Still open: (a) replays where results were appended in the pickle form (`(d...` block, parsed as null today);
+  (b) archive the cache at game start, not only when the app scans.
 - R4 (user): replay list rows coloured by result: light green for a win, light red for a loss. Status: done in code
   (Result column + row tint), not yet seen in the app.
 - R5 (user): the replay list gets a column for basically every result stat, and the user chooses which columns show.
@@ -152,7 +156,7 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   Lifetime; "Columns" menu, saved in the settings; every number column sortable and range-filterable); not yet seen in
   the app.
 - R6 (user): web search must work in the session (needed for researching how other parsers handle unfinished
-  replays). Status: blocked by the cloud environment's network policy (see below), needs a setting change by the user.
+  replays). Done: the user opened the network; search and downloads work.
 - R3 (user): nobody may claim someone else's player name and delete their battles. Consider a Wargaming login (WG
   OpenID) or checking the game's own session. Status: analysing the current name-ownership model in `server/`.
 
