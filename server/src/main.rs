@@ -1057,15 +1057,23 @@ fn wg_start(app: &App, rq: &Request, v: Visitor, q: &str) -> Reply {
         return Reply::err(429, "too many requests");
     }
     let state = token(24);
-    let Some(url) = wg::login_url(&id, &realm, &state) else { return Reply::err(400, "unknown realm") };
     let t = now();
-    let mut st = app.st();
-    st.logins.retain(|_, l| l.2 > t);
-    if st.logins.len() >= 10_000 || st.logins.values().filter(|l| l.0 == owner).count() >= 5 {
-        return Reply::err(429, "too many sign-ins in progress");
+    {
+        let mut st = app.st();
+        st.logins.retain(|_, l| l.2 > t);
+        if st.logins.len() >= 10_000 || st.logins.values().filter(|l| l.0 == owner).count() >= 5 {
+            return Reply::err(429, "too many sign-ins in progress");
+        }
+        st.logins.insert(state.clone(), (owner, realm.clone(), t + 900));
     }
-    st.logins.insert(state, (owner, realm, t + 900));
-    Reply::json(&WgLogin { url })
+    // Asked outside the lock (Wargaming may take a moment).
+    match wg::sign_in_page(&id, &realm, &state) {
+        Ok(url) => Reply::json(&WgLogin { url }),
+        Err(e) => {
+            app.st().logins.remove(&state);
+            Reply::err(502, &e)
+        }
+    }
 }
 
 /// Website sign-in: send the browser to Wargaming's login page.
@@ -1079,14 +1087,22 @@ fn wg_web_start(app: &App, v: Visitor, q: &str) -> Reply {
         return Reply::err(429, "too many requests");
     }
     let state = token(24);
-    let Some(url) = wg::login_url(&id, &realm, &state) else { return Reply::err(400, "unknown realm") };
     let t = now();
-    let mut st = app.st();
-    st.logins.retain(|_, l| l.2 > t);
-    if st.logins.len() >= 10_000 {
-        return Reply::err(429, "too many sign-ins in progress");
+    {
+        let mut st = app.st();
+        st.logins.retain(|_, l| l.2 > t);
+        if st.logins.len() >= 10_000 {
+            return Reply::err(429, "too many sign-ins in progress");
+        }
+        st.logins.insert(state.clone(), (String::new(), realm.clone(), t + 900));
     }
-    st.logins.insert(state, (String::new(), realm, t + 900));
+    let url = match wg::sign_in_page(&id, &realm, &state) {
+        Ok(u) => u,
+        Err(e) => {
+            app.st().logins.remove(&state);
+            return Reply::html(wg::page(false, &e));
+        }
+    };
     Reply { status: 302, body: Body::Bytes(Arc::from(&[][..])), ctype: "text/plain", headers: vec![], compress: false }.header("Location", url).header("Cache-Control", "no-store")
 }
 

@@ -62,6 +62,26 @@ pub fn login_url(app: &str, realm: &str, state: &str) -> Option<String> {
     Some(format!("https://{host}/wot/auth/login/?application_id={app}&redirect_uri={}", url_encode(&back)))
 }
 
+/// The sign-in page itself, asked for by the server: with a "Server" application id Wargaming only
+/// answers requests from the server's registered address, so the browser can't open the login
+/// URL above directly. With `nofollow=1` Wargaming returns the address of its actual sign-in page
+/// (which any browser may open) instead of redirecting.
+pub fn sign_in_page(app: &str, realm: &str, state: &str) -> Result<String, String> {
+    let url = format!("{}&nofollow=1", login_url(app, realm, state).ok_or("unknown realm")?);
+    let v: serde_json::Value = agent().get(&url).call().map_err(|e| format!("Wargaming did not answer: {e}"))?.body_mut().read_json().map_err(|e| e.to_string())?;
+    if v.get("status").and_then(|s| s.as_str()) != Some("ok") {
+        let msg = v.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("error");
+        return Err(format!("Wargaming: {msg}"));
+    }
+    let loc = v.pointer("/data/location").and_then(|l| l.as_str()).ok_or("Wargaming returned no sign-in page")?;
+    // Only Wargaming's own sites.
+    let host = loc.strip_prefix("https://").and_then(|r| r.split('/').next()).unwrap_or("");
+    if !(host.ends_with(".wargaming.net") || host.ends_with(".worldoftanks.eu") || host.ends_with(".worldoftanks.com") || host.ends_with(".worldoftanks.asia")) {
+        return Err("unexpected sign-in address from Wargaming".into());
+    }
+    Ok(loc.to_string())
+}
+
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(15))).build().into()
 }
