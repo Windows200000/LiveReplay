@@ -454,8 +454,11 @@ impl App {
         }
         let blue = Color32::from_rgb(38, 112, 226);
         let mut action = None;
-        egui::Window::new("Link your Wargaming account").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        // Modal: the rest of the window is greyed out and can't be used meanwhile.
+        egui::Modal::new(egui::Id::unique("wg_gate")).show(ctx, |ui| {
             ui.set_max_width(460.0);
+            ui.vertical_centered(|ui| ui.heading("Link your Wargaming account"));
+            ui.add_space(6.0);
             ui.add(egui::Label::new("To upload battles to wot.arne.my, LiveReplay first needs to know that your player name is yours: sign in with your Wargaming account. Then only you can upload or delete battles under your name.").wrap());
             ui.add_space(4.0);
             ui.add(egui::Label::new(RichText::new("The sign-in happens on Wargaming's own website in your browser; your password never reaches LiveReplay.").color(Color32::from_gray(170))).wrap());
@@ -521,8 +524,10 @@ impl App {
         }
         let (mut yes, mut no) = (false, false);
         let title = if self.consent_first { "Upload your battles?" } else { "Upload to wot.arne.my?" };
-        egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("upload_consent")).show(ctx, |ui| {
             ui.set_max_width(460.0);
+            ui.vertical_centered(|ui| ui.heading(title));
+            ui.add_space(6.0);
             if self.consent_first {
                 ui.add(egui::Label::new("LiveReplay can upload the battles you play to wot.arne.my, so you can watch them in the browser, share them and let friends with a code watch you live. You can change this any time in Settings.").wrap());
                 ui.add_space(6.0);
