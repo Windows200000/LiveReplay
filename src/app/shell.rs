@@ -651,7 +651,7 @@ impl App {
         let mut open = true;
         // A folder field is applied when it is left (not at every key press: a rescan each time).
         let mut typing = false;
-        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_pos(egui::pos2(24.0, 64.0)).show(ctx, |ui| {
             ui.set_max_width(560.0);
             let muted = Color32::from_gray(150);
             let red = Color32::from_rgb(255, 120, 110);

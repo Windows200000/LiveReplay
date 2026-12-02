@@ -334,7 +334,7 @@ impl WebApp {
             page: 0,
             table: {
                 let mut t = Table::default();
-                (t.player_label, t.noun, t.click_opens, t.scroll_rows) = ("Uploaders", "battles on this page", true, false);
+                (t.player_label, t.noun, t.click_opens, t.scroll_rows) = ("Uploaders", "battles on this page", true, true);
                 let names: Vec<String> = storage()
                     .and_then(|s| s.get_item(COLUMNS_KEY).ok().flatten())
                     .map(|v| v.split(',').filter(|n| !n.is_empty()).map(String::from).collect())
@@ -717,7 +717,10 @@ impl WebApp {
             ui.add_space(6.0);
         });
         egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // The live part scrolls on its own (usually short); the battle list below fills the rest
+            // and scrolls inside the table, so its header with the column names stays in view.
+            let live_h = (ui.available_height() * 0.4).max(120.0);
+            egui::ScrollArea::vertical().id_salt("live_part").max_height(live_h).auto_shrink([false, true]).show(ui, |ui| {
                 ui.add_space(4.0);
                 ui.label(RichText::new("Live battles").size(17.0).strong());
                 ui.horizontal_wrapped(|ui| {
@@ -797,6 +800,8 @@ impl WebApp {
                         open = Some(b.id.clone());
                     }
                 }
+            });
+            {
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Battles").size(17.0).strong());
@@ -812,6 +817,18 @@ impl WebApp {
                     ui.colored_label(Color32::from_rgb(255, 120, 110), e);
                 }
                 let Some(list) = &self.list else { return };
+                let pages = list.total.div_ceil(list.per_page.max(1)).max(1);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(self.page > 0, egui::Button::new("\u{2039} Newer")).clicked() {
+                        self.page -= 1;
+                        self.filter_changed_at = Some(-1.0);
+                    }
+                    ui.label(format!("Page {} of {pages}  ({} battles)", self.page + 1, list.total));
+                    if ui.add_enabled(self.page + 1 < pages, egui::Button::new("Older \u{203A}")).clicked() {
+                        self.page += 1;
+                        self.filter_changed_at = Some(-1.0);
+                    }
+                });
                 if list.battles.is_empty() {
                     ui.label(RichText::new("No battles uploaded yet.").color(Color32::from_gray(150)));
                 }
@@ -834,20 +851,7 @@ impl WebApp {
                     battle_table::Action::Sort(c, desc) => sort_to = Some((c, desc)),
                     battle_table::Action::None => {}
                 }
-                let pages = list.total.div_ceil(list.per_page.max(1)).max(1);
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(self.page > 0, egui::Button::new("\u{2039} Newer")).clicked() {
-                        self.page -= 1;
-                        self.filter_changed_at = Some(-1.0);
-                    }
-                    ui.label(format!("Page {} of {pages}  ({} battles)", self.page + 1, list.total));
-                    if ui.add_enabled(self.page + 1 < pages, egui::Button::new("Older \u{203A}")).clicked() {
-                        self.page += 1;
-                        self.filter_changed_at = Some(-1.0);
-                    }
-                });
-            });
+            }
         });
         if let Some(s) = sort_to {
             self.sort = s;

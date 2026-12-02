@@ -83,7 +83,8 @@ const NUM_FIRST: usize = 6;
 const NUM_LAST: usize = 17;
 const LIFETIME: usize = 17;
 /// Shown until the user chooses (the original columns plus Result).
-const DEFAULT_SHOWN: [usize; 9] = [0, 1, 2, 3, 4, 5, 6, 18, 19];
+/// Player/uploaders, tank, map, mode, date, damage, assisted, blocked, kills, XP, credits.
+const DEFAULT_SHOWN: [usize; 11] = [0, 1, 2, 3, 4, 6, 7, 8, 9, 14, 15];
 
 fn is_num(c: usize) -> bool {
     (NUM_FIRST..=NUM_LAST).contains(&c)
@@ -425,7 +426,7 @@ impl Table {
         let widths: Vec<f32> = (0..NCOLS)
             .map(|c| {
                 let text = ui.painter().layout_no_wrap(format!("     {} \u{2B07}", self.label(c)), header_font.clone(), Color32::WHITE).size().x;
-                WIDTHS[c].max(text + 44.0)
+                WIDTHS[c].max(text + 44.0) + if is_num(c) && c != LIFETIME { 12.0 } else { 0.0 }
             })
             .collect();
         let total_w: f32 = cols.iter().map(|&c| widths[c]).sum::<f32>().max(100.0);
@@ -515,7 +516,14 @@ impl Table {
                         };
                         let galley = p.layout_no_wrap(text, egui::FontId::proportional(13.5), color);
                         let clip = p.with_clip_rect(cr.shrink2(Vec2::new(6.0, 0.0)));
-                        clip.galley(Pos2::new(cr.left() + 8.0, cr.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
+                        // Plain-number stats: the stat's icon in front of the number.
+                        let mut tx = cr.left() + 8.0;
+                        if is_num(c) && c != LIFETIME {
+                            let ic = col_icon(c);
+                            theme::stat_icon_flat(&clip, icons, ic, Pos2::new(tx + 7.0, cr.center().y), 12.0, theme::stat_color(ic).gamma_multiply(0.85));
+                            tx += 19.0;
+                        }
+                        clip.galley(Pos2::new(tx, cr.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
                         x += widths[c];
                     }
                     if resp.clicked() {
