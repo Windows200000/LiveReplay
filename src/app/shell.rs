@@ -651,8 +651,8 @@ impl App {
         let mut open = true;
         // A folder field is applied when it is left (not at every key press: a rescan each time).
         let mut typing = false;
-        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(560.0).show(ctx, |ui| {
-            ui.set_width(560.0);
+        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.set_max_width(560.0);
             let muted = Color32::from_gray(150);
             let red = Color32::from_rgb(255, 120, 110);
             let green = Color32::from_rgb(140, 220, 140);
@@ -722,20 +722,21 @@ impl App {
 
             // One card per topic.
             let card = |ui: &mut egui::Ui, title: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
-                egui::Frame::new().fill(crate::viewer::theme::CARD).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
+                // Plain sections in the window itself (same look as the window), divided by lines.
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 4)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(title).strong().size(15.0));
                     ui.add_space(6.0);
                     add(ui);
                 });
-                ui.add_space(8.0);
+                ui.separator();
             };
             let hint = |ui: &mut egui::Ui, text: &str| {
                 ui.add(egui::Label::new(RichText::new(text).small().color(muted)).wrap());
             };
 
             let max_h = ui.ctx().content_rect().height() * 0.8;
-            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| {
                 // --- Game ---
                 card(ui, "Game", &mut |ui| {
                     egui::Grid::new("settings_folders").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
