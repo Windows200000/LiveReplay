@@ -29,7 +29,7 @@ services:
       - OPERATOR_PHONE=${OPERATOR_PHONE:-}
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       # Wargaming login to prove player names (application id from developers.wargaming.net);
-      # REQUIRE_WG_LOGIN=1: uploads only for proven names.
+      # With it, uploads are only accepted for names proven with the login (REQUIRE_WG_LOGIN=0: any).
       - WG_APP_ID=${WG_APP_ID:-}
       - REQUIRE_WG_LOGIN=${REQUIRE_WG_LOGIN:-}
       - DOMAIN=${DOMAIN:-wot.arne.my}

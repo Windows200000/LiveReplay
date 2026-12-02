@@ -12,7 +12,9 @@
 //! 4. that player name now belongs to the key that started the login, also if another key had
 //!    claimed it before, and is marked as proven (`verified.json`: name -> Wargaming account id).
 //!
-//! `REQUIRE_WG_LOGIN=1` additionally refuses uploads for names that are not proven by this key.
+//! Uploads (battles and game data) are only accepted for names this key proved, unless
+//! `REQUIRE_WG_LOGIN=0`. Signing in also moves every battle uploaded under that name (by any key)
+//! to the signed-in key.
 //! The access token is used once and then signed out; it is never stored. Passwords never reach
 //! this server (the login happens on Wargaming's site).
 
@@ -30,8 +32,10 @@ pub fn app_id() -> Option<String> {
     std::env::var("WG_APP_ID").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
+/// Uploads need a name proven with a Wargaming login: always when the login is set up, unless
+/// `REQUIRE_WG_LOGIN=0` (for a test server).
 pub fn required() -> bool {
-    app_id().is_some() && std::env::var("REQUIRE_WG_LOGIN").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    app_id().is_some() && !std::env::var("REQUIRE_WG_LOGIN").is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("false"))
 }
 
 /// This server's public address (`PUBLIC_URL`, else `https://` + `DOMAIN`).

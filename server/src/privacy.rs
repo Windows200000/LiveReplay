@@ -46,8 +46,8 @@ results (damage, kills, XP, credits and the other per-player statistics the game
 uploader's own detailed results). It is kept so that features can later show more of the battle; it is not shown or given
 to anyone except the uploader, and is deleted with the battle.</li>
 <li><b>Uploaders:</b> a random key created by the app (stored only as a hash) and the player names that key uploads for.
-If you prove a player name with the Wargaming login (optional), the server also keeps that name's <b>Wargaming account
-ID</b>, so nobody else can upload or delete battles as you. The login happens on Wargaming's own website: your password
+Uploading needs the player name proven with the Wargaming login; the server then also keeps that name's <b>Wargaming
+account ID</b>, so nobody else can upload or delete battles as you. The login happens on Wargaming's own website: your password
 never reaches this server, and the sign-in token Wargaming gives back is used once to check the account and then signed
 out, never stored. Deleting your data removes this too.</li>
 <li><b>Signing in on this website with Wargaming</b> (optional, to watch live battles without a viewing code): the

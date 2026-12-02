@@ -108,10 +108,12 @@ stores and serves it, and the web viewer (the same viewer compiled to WebAssembl
   player is in: objection from a player who didn't upload), block an uploader key (removes everything it uploaded; also
   by player name or battle), restore a battle its uploader deleted (kept `DELETED_KEEP_DAYS`, 30), pin a copy of
   game data, delete one or all game data. Same as `curl` calls, see `api/src/lib.rs`.
-* Proving player names (optional): set `WG_APP_ID` (a free application id from https://developers.wargaming.net,
-  type "Server", with this site's address) to let players sign in with Wargaming from the app (Settings > Server); a
-  proven name belongs to that player's key, also if someone claimed it before. `REQUIRE_WG_LOGIN=1` accepts uploads
-  only for proven names. `PUBLIC_URL` overrides the address Wargaming sends the browser back to (default
+* Proving player names: set `WG_APP_ID` (a free application id from https://developers.wargaming.net, type
+  "Server", with the server's outgoing IP address) to let players sign in with Wargaming from the app (Settings >
+  Server). Uploads (battles and game data) are then only accepted for names proven this way (`REQUIRE_WG_LOGIN=0`
+  turns that off, for a test server). A proven name belongs to that player's key, also if someone claimed it before,
+  and every battle uploaded under that name by any key moves to it. The check always runs on the server: it asks
+  Wargaming whether the returned sign-in belongs to the account and takes the name from Wargaming's answer. `PUBLIC_URL` overrides the address Wargaming sends the browser back to (default
   `https://<DOMAIN>`). Website visitors can sign in with Wargaming too (Live battles > Sign in with Wargaming): they
   then see their own live battles and the live uploads of players who list them as a teammate in that battle, without
   a viewing code (30-day sign-in, token in the browser's local storage, only its hash on the server).
@@ -173,6 +175,10 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   sign-ins put in place: own and teammate visible, enemy, other realm and no sign-in refused, sign-out works. The
   privacy policy says what is stored (name, realm, account id, token hash, 30 days), where the token lives (local
   storage, no cookie), the legal basis (consent) and who sees live battles now.
+- R13 (user): uploading only with a Wargaming-linked name; signing in moves all battles under that name to the
+  signed-in key. Status: done in code (server refuses battle and game-data uploads from keys without a proven name
+  whenever `WG_APP_ID` is set; tested on a local server: unverified key 403, verified key accepted). Needs the
+  server rebuilt from this branch.
 - R11 (user): live uploads whose finished replay never reached the server (no results on the website although the
   app has them): every 6 hours and soon after start the app compares its battles on the server without results with
   the replays here (same player, map and tank, started within 3 minutes) and uploads those replays again; the server

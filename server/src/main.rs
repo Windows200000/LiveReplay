@@ -997,6 +997,11 @@ fn remove_duplicates(data: &Path, st: &mut State) -> usize {
 /// Owners (key hashes) whose live battles the given codes unlock, and the still-valid codes.
 /// Wrong codes count against the visitor: after a few different ones in an hour, its codes
 /// aren't looked at any more (no guessing).
+/// Whether this uploader key owns a player name proven with a Wargaming login.
+fn has_verified_name(st: &State, owner: &str) -> bool {
+    st.verified.keys().any(|c| st.claims.get(c).is_some_and(|k| k == owner))
+}
+
 /// The website visitor's Wargaming sign-in, if the request has a valid one.
 fn web_login(st: &State, rq: &Request) -> Option<WebLogin> {
     let tok = header(rq, SESSION_HEADER).filter(|t| (16..=64).contains(&t.len()))?;
@@ -1134,11 +1139,26 @@ fn wg_callback(app: &App, v: Visitor, q: &str) -> Reply {
     if before.as_ref() != Some(&owner) {
         st.claim_times.insert(claim.clone(), now());
     }
-    st.verified.insert(claim, account);
+    st.verified.insert(claim.clone(), account);
     st.dirty.claims = true;
+    // Every battle uploaded under this name (by any key, e.g. an older install) now belongs to
+    // the signed-in key.
+    let ids: Vec<String> = st.battles.values().filter(|s| s.owner != owner && claim_key(&s.info.realm, &s.info.player) == claim).map(|s| s.info.id.clone()).collect();
+    let moved = ids.len();
+    for id in &ids {
+        if let Some(s) = st.battles.get_mut(id) {
+            s.owner = owner.clone();
+        }
+    }
+    let stored: Vec<Stored> = ids.iter().filter_map(|id| st.battles.get(id).cloned()).collect();
     st.epoch += 1;
-    let taken = if before.is_some_and(|b| b != owner) { " It was claimed by another uploader before; it is yours now." } else { "" };
-    page(true, &format!("{nick} ({realm}) is proven yours: only this PC can upload or delete battles as {nick}.{taken}"))
+    drop(st);
+    for s in &stored {
+        app.save_battle(s);
+    }
+    let taken = if before.as_ref().is_some_and(|b| *b != owner) { " It was claimed by another uploader before; it is yours now." } else { "" };
+    let moved = if moved > 0 { format!(" {moved} earlier battles under this name were moved to this PC.") } else { String::new() };
+    page(true, &format!("{nick} ({realm}) is proven yours: only this PC can upload or delete battles as {nick}.{taken}{moved}"))
 }
 
 fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
@@ -1480,6 +1500,9 @@ fn put_asset(app: &App, rq: &mut Request, v: Visitor, name: &str, q: &str) -> Re
     let version = asset_version(&query(q, "version").unwrap_or_default());
     {
         let st = app.st();
+        if wg::required() && !has_verified_name(&st, &owner) {
+            return Reply::err(403, "sign in with Wargaming first (Settings > Server) to upload");
+        }
         if !st.assets.contains_key(name) && !app.guard.fits(v, Daily::NewAssets, 1) {
             return Reply::err(429, "too many new assets from here today");
         }
