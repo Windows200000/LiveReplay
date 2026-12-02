@@ -259,7 +259,7 @@ impl Table {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, replays: &[ReplayInfo], selected: &mut Option<usize>, sort: (usize, bool)) -> Action {
+    pub fn show(&mut self, ui: &mut egui::Ui, replays: &[ReplayInfo], selected: &mut Option<usize>, sort: (usize, bool), icons: &theme::IconTextures) -> Action {
         let mut action = Action::None;
         let visible: Vec<usize> = (0..replays.len()).filter(|&i| self.passes(&replays[i])).collect();
 
@@ -281,7 +281,8 @@ impl Table {
                             (Color32::from_gray(30), Stroke::new(1.0, Color32::from_gray(55)), theme::MUTED)
                         };
                         p.rect(r, 5.0, fill, stroke, egui::StrokeKind::Inside);
-                        theme::icon(p, Rect::from_center_size(Pos2::new(r.left() + 15.0, r.center().y), Vec2::splat(14.0)), col_icon(c), text);
+                        let ic = col_icon(c);
+                        theme::stat_icon(p, icons, ic, Pos2::new(r.left() + 15.0, r.center().y), 13.0, if on { theme::stat_color(ic) } else { theme::stat_color(ic).gamma_multiply(0.45) });
                         p.text(Pos2::new(r.left() + 28.0, r.center().y), egui::Align2::LEFT_CENTER, COLUMNS[c], egui::FontId::proportional(13.0), text);
                         if resp.clicked() {
                             self.set_shown(c, !on);
@@ -320,7 +321,7 @@ impl Table {
                 let label = egui::Button::selectable(active, RichText::new(format!("     {name}{arrow}")).strong());
                 let resp = ui.put(label_rect, label).on_hover_text("Sort");
                 let icon_x = resp.rect.center().x - ui.painter().layout_no_wrap(format!("     {name}{arrow}"), egui::FontId::proportional(14.0), Color32::WHITE).size().x / 2.0 + 8.0;
-                theme::icon(ui.painter(), Rect::from_center_size(Pos2::new(icon_x, resp.rect.center().y), Vec2::splat(13.0)), col_icon(c), if active { theme::TEXT } else { theme::MUTED });
+                theme::stat_icon(ui.painter(), icons, col_icon(c), Pos2::new(icon_x, resp.rect.center().y), 13.0, theme::stat_color(col_icon(c)));
                 if resp.clicked() {
                     action = Action::Sort(c, if active { !sort.1 } else { c == DATE || is_num(c) });
                 }

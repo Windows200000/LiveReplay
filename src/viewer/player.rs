@@ -835,18 +835,8 @@ impl ReplayViewer {
                     }
                     if self.icons.is_empty() {
                         for ic in super::theme::Icon::ALL {
-                            if let Some(mut img) = assets.icon(ic) {
-                                // Greyscale (brightest = white) so each stat can tint it; alpha/glow kept.
-                                let lum = |p: &[u8]| 0.3 * p[0] as f32 + 0.59 * p[1] as f32 + 0.11 * p[2] as f32;
-                                let max = img.rgba.chunks_exact(4).filter(|p| p[3] > 128).map(lum).fold(1.0f32, f32::max);
-                                for px in img.rgba.chunks_exact_mut(4) {
-                                    let v = (lum(px) / max * 255.0).min(255.0) as u8;
-                                    px[0] = v;
-                                    px[1] = v;
-                                    px[2] = v;
-                                }
-                                let ci = egui::ColorImage::from_rgba_unmultiplied([img.width, img.height], &img.rgba);
-                                self.icons.insert(ic, ctx.load_texture(format!("icon-{ic:?}"), ci, egui::TextureOptions::LINEAR));
+                            if let Some(img) = assets.icon(ic) {
+                                self.icons.insert(ic, super::theme::icon_texture(&ctx, ic, img));
                             }
                         }
                     }

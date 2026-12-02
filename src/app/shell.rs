@@ -48,6 +48,9 @@ pub struct App {
     consent_first: bool,
     /// First start: link the Wargaming account before the upload question.
     gate: Gate,
+    /// The stats card's icons for the replay list's columns (from the game files, loaded once).
+    list_icons: crate::viewer::theme::IconTextures,
+    list_icons_rx: Option<mpsc::Receiver<Vec<(crate::viewer::theme::Icon, crate::gamedata::dds::Image)>>>,
     /// "Delete all my data" was clicked once (asks again before deleting).
     confirm_delete: bool,
     /// Settings: this PC's battles on the server (loaded on request), for deleting single ones.
@@ -121,6 +124,17 @@ impl Default for App {
             consent_first: first_ask,
             // Every start until this PC's player name is proven with Wargaming.
             gate: Gate::start(cfg.upload_key.clone()),
+            list_icons: Default::default(),
+            list_icons_rx: {
+                let (tx, rx) = mpsc::channel();
+                let game_dir = cfg.game_dir.clone();
+                std::thread::spawn(move || {
+                    let Some(g) = crate::gamedata::find_game_dir(&game_dir).map(crate::gamedata::GameData::new) else { return };
+                    let v = crate::viewer::theme::Icon::ALL.iter().filter_map(|ic| Some((*ic, g.gui_icon(ic.game_path()?)?))).collect();
+                    let _ = tx.send(v);
+                });
+                Some(rx)
+            },
             ui_scale: crate::viewer::settings::ViewerSettings::load().ui_scale,
             in_progress: Default::default(),
             in_progress_loading: Default::default(),
@@ -367,7 +381,7 @@ impl App {
         }
 
         let columns_before = self.table.shown_names();
-        egui::CentralPanel::default().show(ui, |ui| match self.table.show(ui, &self.entries, &mut self.selected, self.sort) {
+        egui::CentralPanel::default().show(ui, |ui| match self.table.show(ui, &self.entries, &mut self.selected, self.sort, &self.list_icons) {
             Action::Open(p) => self.open_viewer(PathBuf::from(p)),
             Action::Sort(col, desc) => {
                 self.sort = (col, desc);
@@ -1089,6 +1103,12 @@ impl eframe::App for App {
             vs.save();
         }
         crate::viewer::player::apply_ui_scale(ctx, self.ui_scale);
+        if let Some(v) = self.list_icons_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            for (ic, img) in v {
+                self.list_icons.insert(ic, crate::viewer::theme::icon_texture(ctx, ic, img));
+            }
+            self.list_icons_rx = None;
+        }
         self.library_page(ui);
         self.settings_window(ctx);
         self.gate_window(ctx);

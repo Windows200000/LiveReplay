@@ -306,24 +306,56 @@ pub fn icon(painter: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
 }
 
 /// A compact stat tile: icon, big value, small label underneath.
+/// A client icon as a texture that can be tinted per stat (greyscale, brightest = white; glow kept).
+pub fn icon_texture(ctx: &egui::Context, ic: Icon, mut img: crate::gamedata::dds::Image) -> egui::TextureHandle {
+    let lum = |p: &[u8]| 0.3 * p[0] as f32 + 0.59 * p[1] as f32 + 0.11 * p[2] as f32;
+    let max = img.rgba.chunks_exact(4).filter(|p| p[3] > 128).map(lum).fold(1.0f32, f32::max);
+    for px in img.rgba.chunks_exact_mut(4) {
+        let v = (lum(px) / max * 255.0).min(255.0) as u8;
+        px[0] = v;
+        px[1] = v;
+        px[2] = v;
+    }
+    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width, img.height], &img.rgba);
+    ctx.load_texture(format!("icon-{ic:?}"), ci, egui::TextureOptions::LINEAR)
+}
+
+/// The stat's colour, as on the player stats card.
+pub fn stat_color(ic: Icon) -> Color32 {
+    match ic {
+        Icon::Kills => Color32::from_rgb(235, 75, 60),
+        Icon::Blocked => Color32::from_rgb(90, 160, 255),
+        Icon::Received => Color32::from_rgb(255, 150, 50),
+        Icon::Xp | Icon::Credits | Icon::Result => Color32::from_rgb(255, 210, 70),
+        Icon::Clock => Color32::from_gray(160),
+        Icon::Damage | Icon::Assist | Icon::Spotted | Icon::Shots | Icon::Shell | Icon::Hits | Icon::Pens => Color32::from_rgb(140, 220, 70),
+        _ => Color32::from_gray(185),
+    }
+}
+
+/// A glowing stat icon centred at `c` (`size` = the glyph's size): the client's icon when loaded,
+/// else the vector glyph with a soft glow. Same look as the player stats card.
+pub fn stat_icon(p: &egui::Painter, icons: &IconTextures, ic: Icon, c: Pos2, size: f32, color: Color32) {
+    match icons.get(&ic) {
+        Some(tex) => {
+            p.image(tex.id(), Rect::from_center_size(c, Vec2::splat(size * 1.78)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), color);
+        }
+        None => {
+            // Soft glow: the glyph a few times slightly larger and faint, then the glyph itself.
+            for (grow, a) in [(8.0, 0.10), (5.0, 0.16), (2.5, 0.24)] {
+                icon(p, Rect::from_center_size(c, Vec2::splat(size + grow * size / 18.0)), ic, color.gamma_multiply(a));
+            }
+            icon(p, Rect::from_center_size(c, Vec2::splat(size)), ic, color);
+        }
+    }
+}
+
 pub fn stat_tile(ui: &mut egui::Ui, icons: &IconTextures, ic: Icon, color: Color32, value: &str, label: &str, width: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 44.0), egui::Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, 8.0, BG.gamma_multiply(0.9));
     // Glowing icons in the stat's colour (client icons are greyscale with their glow, tinted here).
-    let c = Pos2::new(rect.left() + 21.0, rect.center().y);
-    match icons.get(&ic) {
-        Some(tex) => {
-            p.image(tex.id(), Rect::from_center_size(c, Vec2::splat(32.0)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), color);
-        }
-        None => {
-            // Soft glow: the glyph a few times slightly larger and faint, then the glyph itself.
-            for (grow, a) in [(8.0, 0.10), (5.0, 0.16), (2.5, 0.24)] {
-                icon(p, Rect::from_center_size(c, Vec2::splat(18.0 + grow)), ic, color.gamma_multiply(a));
-            }
-            icon(p, Rect::from_center_size(c, Vec2::splat(18.0)), ic, color);
-        }
-    }
+    stat_icon(p, icons, ic, Pos2::new(rect.left() + 21.0, rect.center().y), 18.0, color);
     p.text(Pos2::new(rect.left() + 42.0, rect.top() + 14.0), egui::Align2::LEFT_CENTER, value, egui::FontId::proportional(16.0), TEXT);
     p.text(Pos2::new(rect.left() + 42.0, rect.top() + 32.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(11.0), MUTED);
 }
