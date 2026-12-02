@@ -74,12 +74,21 @@ pub fn sign_in_page(app: &str, realm: &str, state: &str) -> Result<String, Strin
         return Err(format!("Wargaming: {msg}"));
     }
     let loc = v.pointer("/data/location").and_then(|l| l.as_str()).ok_or("Wargaming returned no sign-in page")?;
-    // Only Wargaming's own sites.
-    let host = loc.strip_prefix("https://").and_then(|r| r.split('/').next()).unwrap_or("");
-    if !(host.ends_with(".wargaming.net") || host.ends_with(".worldoftanks.eu") || host.ends_with(".worldoftanks.com") || host.ends_with(".worldoftanks.asia")) {
+    if !wargaming_url(loc) {
         return Err("unexpected sign-in address from Wargaming".into());
     }
     Ok(loc.to_string())
+}
+
+/// An https address on one of Wargaming's own sites (host parsed strictly: no user part, no
+/// tricks with `?`, `#` or `\` before the path).
+pub fn wargaming_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.contains(['@', '\\', ':', ' ']) || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return false;
+    }
+    ["wargaming.net", "worldoftanks.eu", "worldoftanks.com", "worldoftanks.asia"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
 fn agent() -> ureq::Agent {
@@ -136,6 +145,15 @@ mod tests {
         let u = login_url("abc123", "eu", "STATE").unwrap();
         assert_eq!(u, "https://api.worldoftanks.eu/wot/auth/login/?application_id=abc123&redirect_uri=https%3A%2F%2Fexample.org%2Fapi%2Fauth%2Fwg%2Fcallback%3Fstate%3DSTATE");
         assert!(login_url("a", "RU", "s").is_none());
+    }
+
+    #[test]
+    fn only_wargaming_hosts() {
+        assert!(wargaming_url("https://eu.wargaming.net/id/openid/?a=b"));
+        assert!(wargaming_url("https://api.worldoftanks.eu/wot/auth/login/"));
+        for bad in ["http://eu.wargaming.net/", "https://evil.com?.wargaming.net", "https://evil.com#x.wargaming.net", "https://wargaming.net@evil.com/", "https://evil.com\\.wargaming.net", "https://notwargaming.net/", "https://eu.wargaming.net:8443/"] {
+            assert!(!wargaming_url(bad), "{bad}");
+        }
     }
 
     #[test]

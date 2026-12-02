@@ -232,8 +232,12 @@ struct State {
     /// valid [`HANDOFF_SECS`].
     handoffs: HashMap<String, WebLogin>,
     /// Wargaming logins in progress: state -> (uploader key hash or "" for a website sign-in,
-    /// realm, expiry). Memory only.
-    logins: HashMap<String, (String, String, u64)>,
+    /// realm, expiry, the app's local port for the result). Memory only.
+    logins: HashMap<String, (String, String, u64, u16)>,
+    /// Finished app sign-ins waiting for the app that started them: code hash -> (key, claim,
+    /// Wargaming account, expiry). The code only reaches that app (via its local port), so a
+    /// sign-in link someone else started can't give their key your name. Memory only.
+    proofs: HashMap<String, (String, String, i64, u64)>,
     /// Battles their uploader deleted: hidden everywhere, erased after [`DELETED_KEEP_DAYS`].
     deleted: HashMap<String, Stored>,
     codes: HashMap<String, Code>,
@@ -507,11 +511,15 @@ impl App {
         let _p = self.persist.lock().unwrap_or_else(|e| e.into_inner());
         let (claims, claim_times, codes, blocked, verified, sessions) = {
             let mut st = self.st();
-            let d = std::mem::take(&mut st.dirty);
+            let mut d = std::mem::take(&mut st.dirty);
             // A name freed (deleted data, operator removal) is no longer proven either.
             if d.claims {
-                let State { claims, verified, .. } = &mut *st;
+                let State { claims, verified, sessions, .. } = &mut *st;
                 verified.retain(|c, _| claims.contains_key(c));
+                // Website sign-ins of names no longer proven (freed, removed) go too.
+                let before = sessions.len();
+                sessions.retain(|_, s| verified.get(&s.claim) == Some(&s.account));
+                d.sessions |= sessions.len() != before;
             }
             (
                 d.claims.then(|| serde_json::to_vec(&st.claims).ok()).flatten(),
@@ -1017,7 +1025,9 @@ fn has_verified_name(st: &State, owner: &str) -> bool {
 /// The website visitor's Wargaming sign-in, if the request has a valid one.
 fn web_login(st: &State, rq: &Request) -> Option<WebLogin> {
     let tok = header(rq, SESSION_HEADER).filter(|t| (16..=64).contains(&t.len()))?;
-    st.sessions.get(&sha_hex(tok.as_bytes())).filter(|s| s.expires > now()).cloned()
+    // Only while the name is still proven by the same Wargaming account (not after it was freed,
+    // removed by the operator or proven again by someone else).
+    st.sessions.get(&sha_hex(tok.as_bytes())).filter(|s| s.expires > now() && st.verified.get(&s.claim) == Some(&s.account)).cloned()
 }
 
 fn unlocked(app: &App, st: &State, rq: &Request, v: Visitor) -> (Vec<String>, Vec<(String, String, u64)>) {
@@ -1065,15 +1075,20 @@ fn wg_start(app: &App, rq: &Request, v: Visitor, q: &str) -> Reply {
     if !app.guard.heavy(v) {
         return Reply::err(429, "too many requests");
     }
+    // The app listens on this local port for the result (only on the PC that started the sign-in).
+    let Some(port) = query(q, "port").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p >= 1024) else {
+        return Reply::err(400, "please update LiveReplay to sign in");
+    };
     let state = token(24);
     let t = now();
     {
         let mut st = app.st();
         st.logins.retain(|_, l| l.2 > t);
-        if st.logins.len() >= 10_000 || st.logins.values().filter(|l| l.0 == owner).count() >= 5 {
+        let app_logins = st.logins.values().filter(|l| !l.0.is_empty()).count();
+        if app_logins >= 10_000 || st.logins.values().filter(|l| l.0 == owner).count() >= 5 {
             return Reply::err(429, "too many sign-ins in progress");
         }
-        st.logins.insert(state.clone(), (owner, realm.clone(), t + 900));
+        st.logins.insert(state.clone(), (owner, realm.clone(), t + 900, port));
     }
     // Asked outside the lock (Wargaming may take a moment).
     match wg::sign_in_page(&id, &realm, &state) {
@@ -1100,10 +1115,11 @@ fn wg_web_start(app: &App, v: Visitor, q: &str) -> Reply {
     {
         let mut st = app.st();
         st.logins.retain(|_, l| l.2 > t);
-        if st.logins.len() >= 10_000 {
+        // Website sign-ins have their own (smaller) room, so they can't crowd out the app's.
+        if st.logins.values().filter(|l| l.0.is_empty()).count() >= 5_000 {
             return Reply::err(429, "too many sign-ins in progress");
         }
-        st.logins.insert(state.clone(), (String::new(), realm.clone(), t + 900));
+        st.logins.insert(state.clone(), (String::new(), realm.clone(), t + 900, 0));
     }
     let url = match wg::sign_in_page(&id, &realm, &state) {
         Ok(u) => u,
@@ -1127,7 +1143,7 @@ fn wg_callback(app: &App, v: Visitor, q: &str) -> Reply {
         let mut st = app.st();
         st.logins.remove(&state).filter(|l| l.2 > now())
     };
-    let Some((owner, realm, _)) = login else { return page(false, "This sign-in link has expired or was already used. Start again from LiveReplay.") };
+    let Some((owner, realm, _, port)) = login else { return page(false, "This sign-in link has expired or was already used. Start again from LiveReplay.") };
     if query(q, "status").as_deref() != Some("ok") {
         return page(false, &format!("Wargaming did not sign you in ({}).", clean(&query(q, "message").unwrap_or_default(), 60)));
     }
@@ -1153,27 +1169,82 @@ fn wg_callback(app: &App, v: Visitor, q: &str) -> Reply {
         if st.sessions.len() >= 200_000 {
             return page(false, "Too many sign-ins right now, try again later.");
         }
-        let tok = token(32);
-        st.sessions.insert(sha_hex(tok.as_bytes()), WebLogin { claim, account, expires: t + SESSION_DAYS * 86400 });
-        st.dirty.sessions = true;
+        let Some(tok) = add_session(&mut st, claim, account) else { return page(false, "Too many sign-ins right now, try again later.") };
         return Reply { status: 302, body: Body::Bytes(Arc::from(&[][..])), ctype: "text/plain", headers: vec![], compress: false }
             .header("Location", format!("/#wg-session={tok}"))
             .header("Cache-Control", "no-store");
     }
-    if st.blocked.contains(&owner) {
-        return page(false, "This uploader is blocked.");
+    // App sign-in: the name goes to the app's key only when that app collects the result from its
+    // own PC (`/api/auth/wg/finish` with this code, which reaches only the browser's own PC).
+    let t = now();
+    st.proofs.retain(|_, p| p.3 > t);
+    if st.proofs.len() >= 10_000 {
+        return page(false, "Too many sign-ins right now, try again later.");
+    }
+    let code = token(32);
+    st.proofs.insert(sha_hex(code.as_bytes()), (owner, claim, account, t + 300));
+    Reply { status: 302, body: Body::Bytes(Arc::from(&[][..])), ctype: "text/plain", headers: vec![], compress: false }
+        .header("Location", format!("http://127.0.0.1:{port}/livereplay-signin?code={code}"))
+        .header("Cache-Control", "no-store")
+        .header("Referrer-Policy", "no-referrer")
+}
+
+/// The app collects its sign-in result: the code its local port received after the browser on
+/// the same PC finished Wargaming's sign-in. Only now does the name go to this app's key.
+fn wg_finish(app: &App, rq: &Request, v: Visitor, q: &str) -> Reply {
+    let owner = match uploader(app, rq) {
+        Ok(o) => o,
+        Err(e) => return e,
+    };
+    if !app.guard.heavy(v) {
+        return Reply::err(429, "too many requests");
+    }
+    let code = query(q, "code").unwrap_or_default();
+    let mut st = app.st();
+    let t = now();
+    let Some((key, claim, account, _)) = st.proofs.remove(&sha_hex(code.as_bytes())).filter(|p| p.3 > t) else {
+        return Reply::err(404, "this sign-in has expired; please sign in again");
+    };
+    if key != owner {
+        return Reply::err(403, "this sign-in was started on another PC");
     }
     let before = st.claims.insert(claim.clone(), owner.clone());
     if before.as_ref() != Some(&owner) {
-        st.claim_times.insert(claim.clone(), now());
+        st.claim_times.insert(claim.clone(), t);
     }
-    st.verified.insert(claim.clone(), account);
+    // A new proof: earlier website sign-ins of this name end (they may belong to the name's
+    // previous owner).
+    if st.verified.insert(claim.clone(), account) != Some(account) {
+        st.sessions.retain(|_, s| s.claim != claim);
+        st.dirty.sessions = true;
+    }
     st.dirty.claims = true;
     // Earlier uploads under this name stay with the key that uploaded them (never moved
     // automatically); the operator can move them on /admin.
     st.epoch += 1;
-    let taken = if before.as_ref().is_some_and(|b| *b != owner) { " It was claimed by another uploader before; it is yours now." } else { "" };
-    page(true, &format!("{nick} ({realm}) is proven yours: only this PC can upload battles as {nick}.{taken}"))
+    let names: Vec<String> = st.verified.keys().filter(|c| st.claims.get(*c) == Some(&owner)).cloned().collect();
+    Reply::json(&names)
+}
+
+/// A website sign-in for this proven name (at most a few per name: the oldest goes); its token.
+fn add_session(st: &mut State, claim: String, account: i64) -> Option<String> {
+    const PER_NAME: usize = 10;
+    let t = now();
+    st.sessions.retain(|_, s| s.expires > t);
+    let mut mine: Vec<(String, u64)> = st.sessions.iter().filter(|(_, s)| s.claim == claim).map(|(h, s)| (h.clone(), s.expires)).collect();
+    if mine.len() >= PER_NAME {
+        mine.sort_by_key(|m| m.1);
+        for (h, _) in mine.iter().take(mine.len() + 1 - PER_NAME) {
+            st.sessions.remove(h);
+        }
+    }
+    if st.sessions.len() >= 200_000 {
+        return None;
+    }
+    let tok = token(32);
+    st.sessions.insert(sha_hex(tok.as_bytes()), WebLogin { claim, account, expires: t + SESSION_DAYS * 86400 });
+    st.dirty.sessions = true;
+    Some(tok)
 }
 
 fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
@@ -1192,6 +1263,7 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
         (Method::Get, ["api", "info"]) => Reply::json(&ServerInfo { contact: contact(), wg_login: wg::app_id().is_some(), wg_required: wg::required() }),
         (Method::Post, ["api", "auth", "wg", "start"]) => wg_start(app, rq, v, q),
         (Method::Get, ["api", "auth", "wg", "callback"]) => wg_callback(app, v, q),
+        (Method::Post, ["api", "auth", "wg", "finish"]) => wg_finish(app, rq, v, q),
         (Method::Get, ["api", "auth", "wg", "web"]) => wg_web_start(app, v, q),
         // The app opens the website signed in as its proven player: a one-time link (60 s).
         (Method::Post, ["api", "auth", "handoff"]) => {
@@ -1199,6 +1271,9 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
                 Ok(o) => o,
                 Err(e) => return e,
             };
+            if !app.guard.heavy(v) {
+                return Reply::err(429, "too many requests");
+            }
             let t = now();
             let mut st = app.st();
             let Some((claim, account)) = st.verified.iter().find(|(c, _)| st.claims.get(*c) == Some(&owner)).map(|(c, a)| (c.clone(), *a)) else {
@@ -1220,10 +1295,7 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
                 // Used or expired: just the website, not signed in.
                 return Reply { status: 302, body: Body::Bytes(Arc::from(&[][..])), ctype: "text/plain", headers: vec![], compress: false }.header("Location", "/").header("Cache-Control", "no-store");
             };
-            st.sessions.retain(|_, s| s.expires > t);
-            let session = token(32);
-            st.sessions.insert(sha_hex(session.as_bytes()), WebLogin { claim: h.claim, account: h.account, expires: t + SESSION_DAYS * 86400 });
-            st.dirty.sessions = true;
+            let Some(session) = add_session(&mut st, h.claim, h.account) else { return Reply::err(429, "too many sign-ins right now") };
             Reply { status: 302, body: Body::Bytes(Arc::from(&[][..])), ctype: "text/plain", headers: vec![], compress: false }
                 .header("Location", format!("/#wg-session={session}"))
                 .header("Cache-Control", "no-store")
@@ -1303,6 +1375,9 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
                 Ok(o) => o,
                 Err(e) => return e,
             };
+            if !app.guard.heavy(v) {
+                return Reply::err(429, "too many requests");
+            }
             let mut st = app.st();
             let Some(s) = st.battles.get_mut(*id) else { return Reply::err(404, "not found") };
             if s.owner != owner {

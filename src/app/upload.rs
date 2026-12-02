@@ -209,16 +209,43 @@ pub fn server_info() -> Result<api::ServerInfo, String> {
     json(r)
 }
 
-/// Start a Wargaming login for this PC's key; returns the page to open in the browser.
-pub fn wg_login(key: &str, realm: &str) -> Result<String, String> {
-    let r = checked(agent().post(&format!("{}/api/auth/wg/start?realm={realm}", server_url())).header(api::KEY_HEADER, key).send_empty()).map_err(err)?;
-    Ok(json::<api::WgLogin>(r)?.url)
+/// Start a Wargaming login for this PC's key; returns the page to open in the browser (always one
+/// of Wargaming's own https sites). `port`: where this app listens for the result on this PC.
+pub fn wg_login(key: &str, realm: &str, port: u16) -> Result<String, String> {
+    let r = checked(agent().post(&format!("{}/api/auth/wg/start?realm={realm}&port={port}", server_url())).header(api::KEY_HEADER, key).send_empty()).map_err(err)?;
+    let url = json::<api::WgLogin>(r)?.url;
+    if !wargaming_url(&url) {
+        return Err("the server sent an unexpected sign-in address".into());
+    }
+    Ok(url)
+}
+
+/// Collect the sign-in result with the code the browser brought to this PC; the proven names.
+pub fn wg_finish(key: &str, code: &str) -> Result<Vec<String>, String> {
+    let code: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect();
+    let r = checked(agent().post(&format!("{}/api/auth/wg/finish?code={code}", server_url())).header(api::KEY_HEADER, key).send_empty()).map_err(err)?;
+    json(r)
+}
+
+/// An https address on one of Wargaming's own sites (strict host check).
+pub fn wargaming_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.contains(['@', '\\', ':', ' ']) || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return false;
+    }
+    ["wargaming.net", "worldoftanks.eu", "worldoftanks.com", "worldoftanks.asia"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
 /// A one-time link (valid a minute) that opens the website signed in as this PC's proven player.
 pub fn website_link(key: &str) -> Result<String, String> {
     let r = checked(agent().post(&format!("{}/api/auth/handoff", server_url())).header(api::KEY_HEADER, key).send_empty()).map_err(err)?;
-    Ok(json::<api::WgLogin>(r)?.url)
+    let url = json::<api::WgLogin>(r)?.url;
+    // Only this server's own sign-in link is opened.
+    if !url.starts_with(&format!("{}/api/auth/handoff?t=", server_url())) || url.contains(char::is_whitespace) {
+        return Err("the server sent an unexpected link".into());
+    }
+    Ok(url)
 }
 
 /// Player names (`REALM:name`) of this PC proven with a Wargaming login.

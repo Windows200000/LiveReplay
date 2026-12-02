@@ -41,11 +41,14 @@ pub fn locations() -> Vec<(&'static str, PathBuf)> {
 pub fn reveal(p: &std::path::Path) {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let mut cmd = std::process::Command::new("explorer");
+        // Quoted, so commas or spaces in the path can't add explorer arguments.
+        let shown = p.display().to_string().replace('"', "");
         if p.is_file() {
-            cmd.arg(format!("/select,{}", p.display()));
+            cmd.raw_arg(format!("/select,\"{shown}\""));
         } else {
-            cmd.arg(p);
+            cmd.raw_arg(format!("\"{shown}\""));
         }
         let _ = cmd.spawn();
     }

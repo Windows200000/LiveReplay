@@ -154,9 +154,24 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   features, the website, sharing moments, use for analysing battles and as a live minimap on a second monitor or phone.
   Status: open.
 - R21 (user): release 1.2 after a security check of everything since the first Reddit post; all GitHub builds must
-  pass (the macOS arm64 job was cancelled waiting for a runner). Status: in progress.
+  pass (the macOS arm64 job was cancelled waiting for a runner). Status: security review done (independent review of
+  `84b86cc..`), all findings fixed except one low one (see below); release next.
 
 ### Done
+- Third security review (user, before 1.2; everything since the first Reddit post), fixed:
+  - High: a Wargaming sign-in link started by someone else could give *their* key your name. Now the result only
+    reaches the PC that started the sign-in: the server sends the browser on to the app's own local port
+    (`127.0.0.1`) with a one-time code, and only that app (with its key) can collect it (`/api/auth/wg/finish`).
+  - Website sign-ins: at most 10 per name (oldest dropped), rate-limited, and only valid while the name is still
+    proven by the same Wargaming account (freed / removed / re-proven names end them).
+  - A crafted replay file could crash the app while the list was read (pickle reader): nesting depth and copying
+    are bounded now, malformed input gives "no results", never a panic (tests with hostile input).
+  - The app opens only Wargaming's own https pages (strict host check) and this server's own sign-in link;
+    the server's check of Wargaming's sign-in address is strict too.
+  - Separate room for app and website sign-ins in progress; rate limits on the results endpoint and the website
+    link; "show in folder" quotes the path for explorer.
+  - Not changed (low): someone could send you a link that signs *your browser* into *their* website account (you
+    would see their battles); harmless otherwise.
 - R2 (user): statistics of unfinished battles (left early, interrupted, in progress) must never say 0 when the value is
   unknown: show "-". Investigate ways to still get the real numbers (how other replay parsers and the tomato.gg mod
   handle replays without a results block). Amended (user): no rough values of our own, "-" for now or the real results. Status: "-" done (-1 = unknown in the app's list, the upload and the website

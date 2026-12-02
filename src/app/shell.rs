@@ -555,7 +555,7 @@ impl App {
         match action {
             Some(true) if matches!(self.gate, Gate::Offline(_)) => self.gate = Gate::start(self.cfg.upload_key.clone()),
             Some(true) => {
-                let rx = wg_login_thread(ctx.clone(), self.cfg.upload_key.clone(), self.cfg.game_dir.clone(), 0);
+                let rx = wg_login_thread(ctx.clone(), self.cfg.upload_key.clone(), self.cfg.game_dir.clone());
                 self.gate = Gate::Waiting(rx);
             }
             Some(false) => {
@@ -770,8 +770,7 @@ impl App {
                             let label = if self.verified.as_ref().is_some_and(|v| !v.is_empty()) { "Sign in again" } else { "Sign in with Wargaming" };
                             if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("Opens Wargaming's own login page in your browser; your password never reaches LiveReplay").clicked() {
                                 let (tx, rx) = mpsc::channel();
-                                let before = self.verified.as_ref().map_or(0, |v| v.len());
-                                let inner = wg_login_thread(ui.ctx().clone(), draft.upload_key.clone(), draft.game_dir.clone(), before);
+                                let inner = wg_login_thread(ui.ctx().clone(), draft.upload_key.clone(), draft.game_dir.clone());
                                 std::thread::spawn(move || {
                                     if let Ok(r) = inner.recv() {
                                         let _ = tx.send(r.map(CodeOp::Verified));
@@ -1082,20 +1081,39 @@ impl Gate {
 }
 
 /// Sign in with Wargaming: open Wargaming's login page for this PC's key and wait (up to 15
-/// minutes) until the server has more proven names than `before`; the answer arrives on the receiver.
-fn wg_login_thread(ctx: egui::Context, key: String, game_dir: String, before: usize) -> mpsc::Receiver<Result<Vec<String>, String>> {
+/// minutes) for the browser to come back to this PC; the proven names arrive on the receiver.
+fn wg_login_thread(ctx: egui::Context, key: String, game_dir: String) -> mpsc::Receiver<Result<Vec<String>, String>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let realm = crate::gamedata::find_game_dir(&game_dir).map(crate::gamedata::GameData::new).map(|g| g.realm()).unwrap_or_else(|| "EU".into());
         let r = (|| {
-            let url = upload::wg_login(&key, &realm)?;
+            // The result comes back to this PC only: Wargaming sends the browser to the server,
+            // which sends it on to this local port with a one-time code; the app then collects
+            // the result with its own key. (A sign-in link someone else started can't give
+            // their PC your name: the code never reaches them.)
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+            let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+            listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+            let url = upload::wg_login(&key, &realm, port)?;
             ctx.open_url(egui::OpenUrl::new_tab(url));
-            for _ in 0..300 {
-                std::thread::sleep(std::time::Duration::from_secs(3));
-                if let Ok(v) = upload::verified_names(&key) {
-                    if v.len() > before {
-                        return Ok(v);
+            let started = std::time::Instant::now();
+            while started.elapsed() < std::time::Duration::from_secs(15 * 60) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        if let Some(code) = signin_code(&mut s) {
+                            let r = upload::wg_finish(&key, &code);
+                            let (title, text) = match &r {
+                                Ok(_) => ("Signed in", "Your player name is linked. You can close this tab and go back to LiveReplay."),
+                                Err(_) => ("Sign-in failed", "Go back to LiveReplay and try again."),
+                            };
+                            let body = format!("<!doctype html><meta charset=utf-8><title>LiveReplay</title><body style=\"background:#14181f;color:#ddd;font:16px system-ui,sans-serif;margin:15vh 16px;text-align:center\"><h2>{title}</h2><p>{text}</p>");
+                            use std::io::Write;
+                            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{body}", body.len());
+                            return r;
+                        }
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(200)),
+                    Err(e) => return Err(e.to_string()),
                 }
             }
             Err("The Wargaming sign-in was not finished. Try again.".to_string())
@@ -1104,6 +1122,20 @@ fn wg_login_thread(ctx: egui::Context, key: String, game_dir: String, before: us
         ctx.request_repaint();
     });
     rx
+}
+
+/// The `code` from the browser's request to the local sign-in port (`GET /livereplay-signin?code=..`).
+fn signin_code(s: &mut std::net::TcpStream) -> Option<String> {
+    use std::io::Read;
+    let _ = s.set_nonblocking(false);
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut buf = [0u8; 2048];
+    let n = s.read(&mut buf).ok()?;
+    let req = std::str::from_utf8(&buf[..n]).ok()?;
+    let path = req.strip_prefix("GET ")?.split(' ').next()?;
+    let q = path.strip_prefix("/livereplay-signin?")?;
+    let code = q.split('&').find_map(|kv| kv.strip_prefix("code="))?;
+    (!code.is_empty() && code.len() <= 64 && code.chars().all(|c| c.is_ascii_alphanumeric())).then(|| code.to_string())
 }
 
 /// What "Update and restart" does.
