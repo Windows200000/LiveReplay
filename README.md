@@ -141,10 +141,6 @@ What's planned, what's done, and the project rules. Kept up to date with every c
 ### Open
 
 Every request gets the next number (R1, R2, ...), stays here until done, then moves to Done with its number.
-
-- R1 (user): display-setting sliders (Markers, Brightness, UI scale) must wrap correctly at every UI scale and never be
-  cut off. Status: code changed (label + slider wrap together, UI scale row wraps), still to check in the app at
-  50%-250%.
 - R2 (user): statistics of unfinished battles (left early, interrupted, in progress) must never say 0 when the value is
   unknown: show "-". Investigate ways to still get the real numbers (how other replay parsers and the tomato.gg mod
   handle replays without a results block). Amended (user): no rough values of our own, "-" for now or the real results. Status: "-" done (-1 = unknown in the app's list, the upload and the website
@@ -154,17 +150,6 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   the battle-result screen. Other parsers (wotreplay-parser) only decode packets (positions, health, shots), no totals.
   Done since: a results block in pickle form is read too; the cache is archived every minute while the app runs and
   learning runs right after new results arrive. Correction (R9 research): the game does not rewrite replays itself.
-- R4 (user): replay list rows coloured by result: light green for a win, light red for a loss. Status: done in code
-  (Result column + row tint), not yet seen in the app.
-- R5 (user): the replay list gets a column for basically every result stat, and the user chooses which columns show.
-  Status: done in code (Result, Damage, Assisted, Blocked, Kills, Spotted, Shots, Hits, Pens, XP, Credits, Received,
-  Lifetime; "Columns" menu, saved in the settings; every number column sortable and range-filterable); not yet seen in
-  the app.
-- R6 (user): web search must work in the session (needed for researching how other parsers handle unfinished
-  replays). Done: the user opened the network; search and downloads work.
-- R7 (user): replays without results must be re-read when results appear (a mod such as the OpenWG fix in the
-  tomato.gg mod appends them to the replay; the game alone does not). Status: done: every scan re-reads replays without results (a rewritten file also
-  has a new size/date); the manual rescan does the same.
 - R8 (user): "none of my replays have the data from the real .dat": find out why. Status: found the likely cause
   (the layouts are only learned by pairing an archived .dat with a replay *of the same battle that has results*; a .dat
   the game deleted before the app first archived it, or no such pair at all, leaves nothing to decode) but not
@@ -186,6 +171,20 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   (`battleResultsCache.get`) and appends them as an extra replay block. Status: open.
 
 ### Done
+- R1 (user): display-setting sliders wrap correctly at every UI scale, never cut off: label + slider move to the next
+  row together (the check used the row's full width in a wrapping layout instead of what is left of the row, so
+  later rows overflowed and the panel grew past the window); the UI scale row wraps too. Checked with
+  `examples/displayrow.rs` under Xvfb at 50%, 100%, 150%, 250% and narrow windows
+- R4 (user): replay list rows light green for a win, light red for a loss (Result column in matching colours).
+  Checked in the app under Xvfb
+- R5 (user): replay list columns for every result stat (Result, Damage, Assisted, Blocked, Kills, Spotted, Shots,
+  Hits, Pens, XP, Credits, Received, Lifetime), chosen in the "Columns" menu and saved in the settings; sortable and
+  range-filterable; headers fit on one line. Checked in the app under Xvfb
+- R6 (user): web search must work in the session (needed for researching how other parsers handle unfinished
+  replays). Done: the user opened the network; search and downloads work.
+- R7 (user): replays without results must be re-read when results appear (a mod such as the OpenWG fix in the
+  tomato.gg mod appends them to the replay; the game alone does not). Status: done: every scan re-reads replays without results (a rewritten file also
+  has a new size/date); the manual rescan does the same.
 - Every merge is a release (user): major.minor in `Cargo.toml`, the last number counted up by CI per push to main
   (1.1.1, 1.1.2, ...; a new minor starts at .0); one run on main at a time so two pushes never share a version
 - Team sharing can't be faked with a new install (user): a teammate's upload only opens other viewpoints if that

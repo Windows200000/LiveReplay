@@ -13,7 +13,8 @@ pub const COLUMNS: [&str; NCOLS] = [
     "Player", "Tank", "Map", "Mode", "Date", "Result", "Damage", "Assisted", "Blocked", "Kills", "Spotted", "Shots", "Hits", "Pens", "XP", "Credits", "Received",
     "Lifetime", "Server", "Version",
 ];
-const WIDTHS: [f32; NCOLS] = [150.0, 190.0, 140.0, 200.0, 150.0, 70.0, 80.0, 80.0, 80.0, 60.0, 70.0, 60.0, 60.0, 60.0, 70.0, 80.0, 80.0, 80.0, 90.0, 230.0];
+// Wide enough for each header (name + sort arrow + filter funnel) on one line.
+const WIDTHS: [f32; NCOLS] = [150.0, 190.0, 140.0, 200.0, 150.0, 92.0, 100.0, 104.0, 100.0, 80.0, 100.0, 88.0, 78.0, 80.0, 74.0, 98.0, 108.0, 104.0, 90.0, 230.0];
 pub const NCOLS: usize = 20;
 const DATE: usize = 4;
 const RESULT: usize = 5;

@@ -193,7 +193,7 @@ fn paint_scale_slider(p: &egui::Painter, r: egui::Rect, value: f32, k: f32, acce
 
 /// UI scale slider that applies live. While it is dragged it stays where it was on screen, at its
 /// original size (everything else rescales around it), so the value under the pointer stays put.
-fn ui_scale_slider(ui: &mut egui::Ui, scale: &mut f32) -> bool {
+pub fn ui_scale_slider(ui: &mut egui::Ui, scale: &mut f32) -> bool {
     let ctx = ui.ctx().clone();
     let key = egui::Id::unique("ui_scale_live_drag");
     let ppp = ctx.pixels_per_point();
@@ -279,7 +279,7 @@ pub fn ui_scale_input(ctx: &egui::Context, scale: &mut f32) -> bool {
 }
 
 /// One row of display settings above the view: toggles, HP text, marker size and brightness.
-fn toggle_row(ui: &mut egui::Ui, title: &str, vs: &mut super::settings::ViewSettings, is3d: bool) -> bool {
+pub fn toggle_row(ui: &mut egui::Ui, title: &str, vs: &mut super::settings::ViewSettings, is3d: bool) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
@@ -322,7 +322,7 @@ fn toggle_row(ui: &mut egui::Ui, title: &str, vs: &mut super::settings::ViewSett
             let lw = ui.painter().layout_no_wrap(name.to_owned(), egui::FontId::proportional(12.0), Color32::WHITE).size().x;
             let full = ui.max_rect().width();
             let sw = 80.0f32.min((full - lw - sp - 24.0).max(40.0));
-            if ui.available_width() < lw + sp + sw + 20.0 {
+            if ui.available_size_before_wrap().x < lw + sp + sw + 20.0 {
                 ui.end_row();
             }
             ui.spacing_mut().slider_width = sw;
@@ -1007,7 +1007,7 @@ impl ReplayViewer {
                 ui.horizontal_wrapped(|ui| {
                     ui.add_sized([62.0, 20.0], egui::Label::new(RichText::new("UI scale").strong()));
                     // The slider (170 pt) + its percentage stay on one row; the hint wraps by itself.
-                    if ui.available_width() < 170.0 + 50.0 {
+                    if ui.available_size_before_wrap().x < 170.0 + 50.0 {
                         ui.end_row();
                     }
                     settings_changed |= ui_scale_slider(ui, &mut s.ui_scale);
