@@ -690,25 +690,30 @@ impl Table {
         let dragging = f.cal_drag.is_some() && ui.input(|i| i.pointer.primary_down());
         let mut over_arrow = None;
         ui.horizontal(|ui| {
-            let prev = ui.small_button("<").on_hover_text("Previous month (while dragging a range: rest here to go back)");
-            if prev.clicked() {
+            if ui.small_button("<").clicked() {
                 step(&mut y, &mut m, -1);
-            }
-            if dragging && ui.rect_contains_pointer(prev.rect.expand(4.0)) {
-                over_arrow = Some(-1);
             }
             const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
             ui.add_sized([120.0, 18.0], egui::Label::new(RichText::new(format!("{} {y}", MONTHS[(m - 1) as usize])).strong()));
-            let next = ui.small_button(">").on_hover_text("Next month (while dragging a range: rest here to go on)");
-            if next.clicked() {
+            if ui.small_button(">").clicked() {
                 step(&mut y, &mut m, 1);
             }
-            if dragging && ui.rect_contains_pointer(next.rect.expand(4.0)) {
-                over_arrow = Some(1);
-            }
         });
-        // Dragging a range onto an arrow and resting there turns the month (again every 0.6 s), so the
-        // range can go on in the next or previous month; the start day is kept.
+        // While dragging a range: the pointer past the left or right side of the day grid (also
+        // outside the window) means the previous / next month.
+        let cell_sz = 30.0;
+        let grid = Rect::from_min_size(ui.cursor().min, Vec2::new(cell_sz * 7.0, cell_sz * 7.0));
+        if dragging {
+            if let Some(p) = ui.input(|i| i.pointer.latest_pos().or(i.pointer.interact_pos())) {
+                if p.x < grid.left() {
+                    over_arrow = Some(-1);
+                } else if p.x > grid.right() {
+                    over_arrow = Some(1);
+                }
+            }
+        }
+        // Resting past a side while dragging turns the month (again every 0.6 s), so the range goes
+        // on in the next or previous month; the start day is kept.
         match (over_arrow, f.cal_edge) {
             (Some(d), Some((e, since))) if d == e => {
                 if now - since > 0.6 {
@@ -724,8 +729,7 @@ impl Table {
             (None, _) => f.cal_edge = None,
         }
         f.cal_month = Some((y, m));
-        let cell_sz = 30.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(cell_sz * 7.0, cell_sz * 7.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(grid.size(), Sense::hover());
         let p = ui.painter();
         for (i, wd) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
             p.text(Pos2::new(rect.left() + (i as f32 + 0.5) * cell_sz, rect.top() + cell_sz * 0.5), egui::Align2::CENTER_CENTER, *wd, egui::FontId::proportional(11.0), theme::MUTED);
@@ -774,7 +778,10 @@ impl Table {
         if let Some((a, b)) = f.dates {
             ui.label(RichText::new(if a == b { format!("{:02}.{:02}.{}", a.2, a.1, a.0) } else { format!("{:02}.{:02}.{} – {:02}.{:02}.{}", a.2, a.1, a.0, b.2, b.1, b.0) }).color(theme::MUTED));
         }
-        ui.label(RichText::new("Click a day, or drag across days for a range. Longer ranges: drag onto < or > and rest there to change the month, or Shift-click the last day.").size(11.0).color(theme::MUTED));
+        ui.scope(|ui| {
+            ui.set_max_width(grid.width());
+            ui.add(egui::Label::new(RichText::new("Click a day or drag across days. Drag past the left or right edge for other months.").size(11.0).color(theme::MUTED)).wrap());
+        });
     }
 }
 
