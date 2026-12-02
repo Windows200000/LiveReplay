@@ -574,7 +574,12 @@ impl Table {
     }
 
     fn filter_popup<T: BattleRow>(&mut self, ui: &mut egui::Ui, c: usize, rows: &[T]) {
-        ui.set_min_width(240.0);
+        // The calendar is exactly as wide as its day grid; the other filters a little wider.
+        if c == DATE {
+            ui.set_max_width(7.0 * 30.0);
+        } else {
+            ui.set_min_width(240.0);
+        }
         match c {
             DATE => self.date_filter(ui, rows),
             c if is_num(c) => self.range_filter(ui, c, rows),
