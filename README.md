@@ -150,14 +150,13 @@ What's planned, what's done, and the project rules. Kept up to date with every c
 ### Open
 
 Every request gets the next number (R1, R2, ...), stays here until done, then moves to Done with its number.
-- R20 (user): a show-off video: starts with a sped-up minimap replay, zooms out, then (creative freedom) the main
-  features, the website, sharing moments, use for analysing battles and as a live minimap on a second monitor or phone.
-  Status: open.
-- R21 (user): release 1.2 after a security check of everything since the first Reddit post; all GitHub builds must
-  pass (the macOS arm64 job was cancelled waiting for a runner). Status: security review done (independent review of
-  `84b86cc..`), all findings fixed except one low one (see below); version 1.2.0 pushed, release built by CI.
+
+Nothing open.
 
 ### Done
+- R21 (user): release 1.2 after a security check of everything since the first Reddit post; all GitHub builds must
+  pass (the macOS arm64 job was cancelled waiting for a runner). Status: done: independent security review of everything since `84b86cc`, all findings fixed
+  except one low one (see the third security review below); all GitHub builds pass; released as 1.2.0.
 - R22 (user): start with the computer is on by default again, set at the first start (when the app asks for the
   sign-in makes no difference to Defender's machine-learning verdict; code signing would). Turn off in Settings.
 - Third security review (user, before 1.2; everything since the first Reddit post), fixed:
