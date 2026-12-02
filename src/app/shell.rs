@@ -767,8 +767,17 @@ impl App {
                                     ui.label(RichText::new("Not linked with Wargaming").color(red));
                                 }
                             }
-                            let label = if self.verified.as_ref().is_some_and(|v| !v.is_empty()) { "Sign in again" } else { "Sign in with Wargaming" };
-                            if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("Opens Wargaming's own login page in your browser; your password never reaches LiveReplay").clicked() {
+                            // While a sign-in waits for the browser, the button starts a new one (the tab may
+                            // have been closed); it is only blocked by other server requests.
+                            let waiting = self.code_msg.starts_with("Finish the sign-in");
+                            let label = if waiting {
+                                "Open the sign-in page again"
+                            } else if self.verified.as_ref().is_some_and(|v| !v.is_empty()) {
+                                "Sign in again"
+                            } else {
+                                "Sign in with Wargaming"
+                            };
+                            if ui.add_enabled(!busy || waiting, egui::Button::new(label)).on_hover_text("Opens Wargaming's own login page in your browser; your password never reaches LiveReplay").clicked() {
                                 let (tx, rx) = mpsc::channel();
                                 let inner = wg_login_thread(ui.ctx().clone(), draft.upload_key.clone(), draft.game_dir.clone());
                                 std::thread::spawn(move || {
