@@ -646,21 +646,13 @@ impl App {
         self.licences_open = open;
     }
 
-    /// Settings as a page in the main window (instead of the replay list), with a way back.
-    fn settings_page(&mut self, ui: &mut egui::Ui) {
+    fn settings_window(&mut self, ctx: &egui::Context) {
         let Some(draft) = &mut self.editing else { return };
         let mut open = true;
         // A folder field is applied when it is left (not at every key press: a rescan each time).
         let mut typing = false;
-        egui::Panel::top("settings_nav").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("\u{2B05} Replays").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    open = false;
-                }
-                ui.label(RichText::new("Settings").strong().size(16.0));
-            });
-        });
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(560.0).show(ctx, |ui| {
+            ui.set_width(560.0);
             let muted = Color32::from_gray(150);
             let red = Color32::from_rgb(255, 120, 110);
             let green = Color32::from_rgb(140, 220, 140);
@@ -742,15 +734,8 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(text).small().color(muted)).wrap());
             };
 
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-              // A centred column at most 640 wide.
-              let w = ui.available_width().min(640.0);
-              let margin = ((ui.available_width() - w) / 2.0).max(0.0);
-              ui.horizontal_top(|ui| {
-               ui.add_space(margin);
-               ui.vertical(|ui| {
-                ui.set_width(w);
-                ui.add_space(8.0);
+            let max_h = ui.ctx().content_rect().height() * 0.8;
+            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                 // --- Game ---
                 card(ui, "Game", &mut |ui| {
                     egui::Grid::new("settings_folders").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
@@ -1022,20 +1007,19 @@ impl App {
                         }
                     });
                 });
-                // Status of the last action, and how saving works.
-                ui.horizontal_wrapped(|ui| {
-                    if busy {
-                        ui.spinner();
-                    }
-                    if !self.code_msg.is_empty() {
-                        ui.label(RichText::new(&self.code_msg).color(Color32::from_gray(200)));
-                    } else {
-                        ui.label(RichText::new("Changes are saved right away.").small().color(muted));
-                    }
-                });
-                ui.add_space(12.0);
-               });
-              });
+            });
+
+            // Status of the last action, and how saving works.
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if busy {
+                    ui.spinner();
+                }
+                if !self.code_msg.is_empty() {
+                    ui.label(RichText::new(&self.code_msg).color(Color32::from_gray(200)));
+                } else {
+                    ui.label(RichText::new("Changes are saved right away.").small().color(muted));
+                }
             });
         });
         // Every change takes effect and is saved at once (also when the window is closed while
@@ -1270,11 +1254,8 @@ impl eframe::App for App {
             }
             self.list_icons_rx = None;
         }
-        if self.editing.is_some() {
-            self.settings_page(ui);
-        } else {
-            self.library_page(ui);
-        }
+        self.library_page(ui);
+        self.settings_window(ctx);
         self.licences_window(ctx);
         self.gate_window(ctx);
         self.consent_window(ctx);
