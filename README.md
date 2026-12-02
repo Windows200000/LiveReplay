@@ -150,8 +150,10 @@ What's planned, what's done, and the project rules. Kept up to date with every c
 ### Open
 
 Every request gets the next number (R1, R2, ...), stays here until done, then moves to Done with its number.
-
-Nothing open.
+- R23 (user, for another day): better mobile website: a way to scroll down a little without doing anything else, so
+  mobile browsers hide their address bar, and back up to show it again; in portrait, rearrange for a bigger viewer with
+  the team lists below; on lower resolutions the start page uses only half the window for the battle list: put things
+  next to each other to fill the empty space. Status: open (not started).
 
 ### Done
 - R21 (user): release 1.2 after a security check of everything since the first Reddit post; all GitHub builds must
