@@ -7,14 +7,19 @@
 //!    for the same battle (same values in the same places), and
 //! 3. rebuild a results block (`common`, `players`, `vehicles`) for replays without one.
 //! Nothing is hard-coded, so new game versions are learned the same way.
+//!
+//! Layouts computed from the game's own scripts (`gamedata::battle_layouts`, R9) come first: with
+//! those, a results file is decoded without any learning; learned layouts are the fallback.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
 use super::pickle::{self, Py};
+use crate::gamedata::battle_layouts::Layouts;
 
 /// The game's results cache folders (one per account).
 fn game_dirs() -> Vec<PathBuf> {
@@ -291,18 +296,56 @@ pub fn learn(results: &[Value]) {
 }
 
 
-fn named(section: &str, l: &[Py], learned: &Learned) -> Option<Map<String, Value>> {
+/// The game install whose scripts define the layouts (settings' `game_dir`, else the detected one).
+fn game_root() -> Option<PathBuf> {
+    let saved = crate::dirs::config_dir()
+        .and_then(|d| std::fs::read(d.join("config.json")).ok())
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|c| c.get("game_dir").and_then(|g| g.as_str()).map(str::to_string))
+        .unwrap_or_default();
+    crate::gamedata::find_game_dir(&saved)
+}
+
+/// Layouts computed from the game's own scripts (computed once per game version, then cached).
+fn computed() -> Option<Arc<Layouts>> {
+    crate::gamedata::battle_layouts::for_game(&game_root()?)
+}
+
+/// Which results section a computed layout's entry type fills.
+fn section_of(entry: &str) -> &'static str {
+    match entry {
+        "COMMON" => "common",
+        "PLAYER_INFO" => "players",
+        "VEHICLE_ALL" | "VEHICLE_SELF" => "vehicles",
+        _ => "",
+    }
+}
+
+/// Name a packed list: by the layout computed from the game files for its checksum, else by the
+/// learned one. Position 0 is the checksum; names apply from position 1.
+fn named(section: &str, l: &[Py], learned: &Learned, computed: Option<&Layouts>) -> Option<Map<String, Value>> {
     let key = format!("{section}:{}", checksum(l));
-    let names = learned.fields.get(&key)?;
-    let defaults = learned.defaults.get(&key);
+    let learned_defaults = learned.defaults.get(&key);
+    let sum = l.first().map(|c| c.int()).unwrap_or(0);
+    let (names, defaults): (Vec<Option<String>>, Vec<Option<Value>>) = match computed.and_then(|c| c.get(sum)).filter(|c| section_of(&c.entry) == section) {
+        Some(c) => (std::iter::once(None).chain(c.names.iter().cloned().map(Some)).collect(), std::iter::once(None).chain(c.defaults.iter().cloned()).collect()),
+        None => (learned.fields.get(&key)?.clone(), Vec::new()),
+    };
     Some(
         l.iter()
-            .zip(names)
+            .zip(&names)
+            .enumerate()
             .skip(1)
-            .filter_map(|(p, n)| {
+            .filter_map(|(i, (p, n))| {
                 let n = n.clone()?;
                 let v = match p {
-                    Py::None => defaults.and_then(|d| d.get(&n)).cloned().unwrap_or(Value::Null),
+                    // An empty entry is the field's default: from the game files, else as learned.
+                    Py::None => defaults
+                        .get(i)
+                        .cloned()
+                        .flatten()
+                        .or_else(|| learned_defaults.and_then(|d| d.get(&n)).cloned())
+                        .unwrap_or(Value::Null),
                     p => pickle::to_json(p),
                 };
                 Some((n, v))
@@ -320,6 +363,8 @@ pub fn results_for(vehicle_ids: &[i32]) -> Option<Value> {
     }
     archive_new();
     let l = load_learned();
+    let comp = computed();
+    let comp = comp.as_deref();
     let dir = archive_dir()?;
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let Some(d) = read_dat(&e.path()) else { continue };
@@ -330,15 +375,15 @@ pub fn results_for(vehicle_ids: &[i32]) -> Option<Value> {
         let vehicles: Map<String, Value> = d
             .vehicles
             .iter()
-            .filter_map(|(vid, vl)| Some((vid.to_string(), Value::Array(vec![Value::Object(named("vehicles", vl, &l)?)]))))
+            .filter_map(|(vid, vl)| Some((vid.to_string(), Value::Array(vec![Value::Object(named("vehicles", vl, &l, comp)?)]))))
             .collect();
         if vehicles.is_empty() {
             return None;
         }
-        let players: Map<String, Value> = d.players.iter().filter_map(|(a, pl)| Some((a.to_string(), Value::Object(named("players", pl, &l)?)))).collect();
+        let players: Map<String, Value> = d.players.iter().filter_map(|(a, pl)| Some((a.to_string(), Value::Object(named("players", pl, &l, comp)?)))).collect();
         let mut r = Map::new();
         r.insert("arenaUniqueID".into(), Value::from(d.arena));
-        r.insert("common".into(), Value::Object(named("common", &d.common, &l).unwrap_or_default()));
+        r.insert("common".into(), Value::Object(named("common", &d.common, &l, comp).unwrap_or_default()));
         r.insert("players".into(), Value::Object(players));
         r.insert("vehicles".into(), Value::Object(vehicles));
         return Some(Value::Array(vec![Value::Object(r)]));
@@ -364,12 +409,31 @@ pub fn report(replays: Option<&Path>) -> String {
     let archived = archive_dir().map(|d| std::fs::read_dir(d).map(|r| r.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "dat")).collect::<Vec<_>>()).unwrap_or_default()).unwrap_or_default();
     let parsed = archived.iter().filter(|e| read_dat(&e.path()).is_some()).count();
     let _ = writeln!(o, "Archive: {} .dat files, {parsed} readable", archived.len());
+    let root = game_root();
+    let comp = computed();
+    let computed_known = |vl: &[Py]| comp.as_ref().and_then(|c| c.get(vl.first().map(|x| x.int()).unwrap_or(0))).is_some_and(|c| section_of(&c.entry) == "vehicles");
+    match (&root, &comp) {
+        (Some(r), Some(c)) => {
+            let decodable = archived.iter().filter_map(|e| read_dat(&e.path())).filter(|d| d.vehicles.first().is_some_and(|(_, vl)| computed_known(vl))).count();
+            let errors = if c.errors.is_empty() { String::new() } else { format!(", {} not computable ({})", c.errors.len(), c.errors.join(", ")) };
+            let _ = writeln!(o, "Computed from the game files ({}): {} layouts{errors}; {decodable} archived .dat files decodable with them", r.display(), c.layouts.len());
+            for (sum, lay) in &c.layouts {
+                let _ = writeln!(o, "  {sum}: {} ({}), {} fields", lay.entry, lay.mode, lay.names.len());
+            }
+        }
+        (Some(r), None) => {
+            let _ = writeln!(o, "Computed from the game files: none (could not read the layouts from {})", r.display());
+        }
+        (None, _) => {
+            let _ = writeln!(o, "Computed from the game files: none (game folder not found; set it in Settings)");
+        }
+    }
     let l = load_learned();
     let _ = writeln!(o, "Learned from {} battles; layouts:", l.used.len());
     for (k, names) in &l.fields {
         let _ = writeln!(o, "  {k}: {} of {} positions named", names.iter().filter(|n| n.is_some()).count(), names.len());
     }
-    if l.fields.is_empty() {
+    if l.fields.is_empty() && comp.is_none() {
         let _ = writeln!(o, "  none: names are learned by pairing an archived .dat with a replay of the same battle that has results; without such a pair nothing can be decoded");
     }
     if let Some(dir) = replays {
@@ -392,14 +456,14 @@ pub fn report(replays: Option<&Path>) -> String {
                         .filter_map(|x| read_dat(&x.path()).map(|d| (x.file_name(), d)))
                         .map(|(n, d)| {
                             let shared = d.vehicles.iter().filter(|(v, _)| ids.contains(&(*v as i32))).count();
-                            let known = d.vehicles.first().map(|(_, vl)| l.fields.contains_key(&format!("vehicles:{}", checksum(vl)))).unwrap_or(false);
+                            let known = d.vehicles.first().map(|(_, vl)| computed_known(vl) || l.fields.contains_key(&format!("vehicles:{}", checksum(vl)))).unwrap_or(false);
                             (shared, n, d.vehicles.len(), known, d.vehicles.first().map(|(_, vl)| checksum(vl)).unwrap_or_default())
                         })
                         .max_by_key(|b| b.0);
                     let name = e.file_name();
                     match best {
                         Some((s, n, total, known, sum)) if s > 0 => {
-                            let _ = writeln!(o, "  no results: {} ({} tanks): best archived {} shares {s} of {total} tanks, layout vehicles:{sum} {}", name.to_string_lossy(), ids.len(), n.to_string_lossy(), if known { "known" } else { "NOT learned" });
+                            let _ = writeln!(o, "  no results: {} ({} tanks): best archived {} shares {s} of {total} tanks, layout vehicles:{sum} {}", name.to_string_lossy(), ids.len(), n.to_string_lossy(), if known { "known" } else { "NOT known (not in the game files, not learned)" });
                         }
                         _ => {
                             let _ = writeln!(o, "  no results: {} ({} tanks): no archived results of this battle", name.to_string_lossy(), ids.len());
@@ -411,4 +475,62 @@ pub fn report(replays: Option<&Path>) -> String {
         let _ = writeln!(o, "Replays: {full} with results ({paired} of them with an archived .dat of the same battle), {early} without ({matched} matched to cached results)");
     }
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Decode archived results with the layouts computed from the installed game and compare every
+    /// named value with the replays of the same battles that have a results block.
+    /// Needs the game, the archive and the replays folder of this PC.
+    #[test]
+    #[ignore]
+    fn computed_layouts_match_replay_results() {
+        let comp = computed().expect("layouts from the game files");
+        let archive = archive_dir().unwrap();
+        let replays = game_root().unwrap().join("replays");
+        let (mut battles, mut values, mut diffs) = (0, 0, 0);
+        let empty = Learned::default();
+        for e in std::fs::read_dir(&replays).unwrap().flatten() {
+            let Ok(f) = super::super::file::ReplayFile::open(&e.path()) else { continue };
+            let Some(r) = f.results().and_then(|r| r.get(0)).cloned() else { continue };
+            let Some(a) = r.get("arenaUniqueID").and_then(|a| a.as_i64()) else { continue };
+            let Some(d) = read_dat(&archive.join(format!("{a}.dat"))) else { continue };
+            let mut sections: Vec<(Map<String, Value>, &Value)> = Vec::new();
+            if let Some(c) = named("common", &d.common, &empty, Some(&comp)) {
+                sections.push((c, &r["common"]));
+            }
+            for (acc, pl) in &d.players {
+                if let Some(p) = named("players", pl, &empty, Some(&comp)) {
+                    sections.push((p, &r["players"][acc.to_string()]));
+                }
+            }
+            for (vid, vl) in &d.vehicles {
+                if let Some(v) = named("vehicles", vl, &empty, Some(&comp)) {
+                    sections.push((v, &r["vehicles"][vid.to_string()][0]));
+                }
+            }
+            if sections.is_empty() {
+                continue;
+            }
+            battles += 1;
+            for (got, want) in &sections {
+                for (k, v) in got {
+                    let Some(w) = want.get(k) else { continue };
+                    values += 1;
+                    let close = v.as_f64().zip(w.as_f64()).is_some_and(|(a, b)| (a - b).abs() < 1e-6 * a.abs().max(1.0));
+                    if v != w && !close {
+                        diffs += 1;
+                        if diffs <= 20 {
+                            println!("{a} {k}: decoded {v} replay {w}");
+                        }
+                    }
+                }
+            }
+        }
+        println!("{battles} battles, {values} values compared, {diffs} differ");
+        assert!(battles > 0);
+        assert!(diffs * 100 <= values, "too many differences");
+    }
 }

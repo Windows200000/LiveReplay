@@ -2,6 +2,7 @@
 //! map (arena) definitions and vehicle metadata. Nothing from the game is redistributed;
 //! everything is loaded at runtime from the user's own installation.
 
+pub mod battle_layouts;
 pub mod cache3d;
 pub mod dds;
 pub mod ground;
