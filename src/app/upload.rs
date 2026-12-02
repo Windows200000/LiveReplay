@@ -872,6 +872,17 @@ fn resync_matches(mine: &[BattleInfo], local: &[super::library::ReplayEntry]) ->
     out
 }
 
+/// The web link of a replay here that is on the server (also when it was uploaded live, or from
+/// another install of this player, so it is not in this PC's upload list): found among this PC's
+/// battles by player, map, tank and start time (within 3 minutes), then remembered.
+pub fn find_battle_link(key: &str, e: &super::library::ReplayEntry) -> Option<String> {
+    let mine = my_battles(key).ok()?;
+    let t = date_secs(&e.date)?;
+    let b = mine.iter().find(|b| b.player.eq_ignore_ascii_case(&e.player_name) && b.map_display == e.map && b.tank == e.tank && date_secs(&b.date).is_some_and(|u| (u - t).abs() <= 180))?;
+    remember(&file_name(Path::new(&e.path)), &b.id);
+    Some(battle_link(&b.id))
+}
+
 fn file_name(p: &Path) -> String {
     p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
 }

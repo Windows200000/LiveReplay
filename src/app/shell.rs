@@ -48,6 +48,8 @@ pub struct App {
     consent_first: bool,
     /// First start: link the Wargaming account before the upload question.
     gate: Gate,
+    /// The open replay's web link, looked up on the server (it wasn't in this PC's upload list).
+    share_rx: Option<mpsc::Receiver<String>>,
     /// The stats card's icons for the replay list's columns (from the game files, loaded once).
     list_icons: crate::viewer::theme::IconTextures,
     list_icons_rx: Option<mpsc::Receiver<Vec<(crate::viewer::theme::Icon, crate::gamedata::dds::Image)>>>,
@@ -124,6 +126,7 @@ impl Default for App {
             consent_first: first_ask,
             // Every start until this PC's player name is proven with Wargaming.
             gate: Gate::start(cfg.upload_key.clone()),
+            share_rx: None,
             list_icons: Default::default(),
             list_icons_rx: {
                 let (tx, rx) = mpsc::channel();
@@ -191,8 +194,21 @@ impl App {
         self.engine_from_viewer();
         let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let mut v = ReplayViewer::open(path, self.engine.clone(), self.cfg.game_dir.clone());
-        // Uploaded replays can be shared (right-click the map).
+        // Uploaded replays can be shared ("Copy link" below the map, or right-click the map).
         v.share_base = upload::uploaded().get(&name).map(|id| upload::battle_link(id));
+        if v.share_base.is_none() {
+            // Maybe on the server anyway (uploaded live, or from another install): look it up.
+            if let Some(e) = self.entries.iter().find(|e| std::path::Path::new(&e.path).file_name().map(|f| f.to_string_lossy().into_owned()) == Some(name.clone())).cloned() {
+                let (tx, rx) = mpsc::channel();
+                let key = self.cfg.upload_key.clone();
+                std::thread::spawn(move || {
+                    if let Some(link) = upload::find_battle_link(&key, &e) {
+                        let _ = tx.send(link);
+                    }
+                });
+                self.share_rx = Some(rx);
+            }
+        }
         self.viewer = Some(v);
     }
 
@@ -1138,6 +1154,12 @@ impl eframe::App for App {
             vs.save();
         }
         crate::viewer::player::apply_ui_scale(ctx, self.ui_scale);
+        if let Some(link) = self.share_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            if let Some(v) = &mut self.viewer {
+                v.share_base = Some(link);
+            }
+            self.share_rx = None;
+        }
         if let Some(v) = self.list_icons_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             for (ic, img) in v {
                 self.list_icons.insert(ic, crate::viewer::theme::icon_texture_crisp(ctx, ic, img));

@@ -114,6 +114,8 @@ pub struct ReplayViewer {
     pub orbit: Option<[f32; 3]>,
     /// Web address of this battle (`.../b/<id>`), if it is on the server: enables "Copy link".
     pub share_base: Option<String>,
+    /// When "Copy link" was last pressed (for the "Copied" note).
+    copied_at: f64,
     /// Map menu (right-click) open at this point.
     share_menu: Option<egui::Pos2>,
     /// Open with this tank selected / followed in 3D (share links).
@@ -715,6 +717,7 @@ impl ReplayViewer {
             look_at: None,
             orbit: None,
             share_base: None,
+            copied_at: -10.0,
             share_menu: None,
             pin: None,
             follow_at_start: None,
@@ -881,6 +884,8 @@ impl ReplayViewer {
             });
             return;
         }
+        // Link to the current moment (made before the battle is borrowed for drawing).
+        let share = self.share_link();
         let Some(loaded) = self.loaded.as_mut() else {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.centered_and_justified(|ui| {
@@ -1010,6 +1015,25 @@ impl ReplayViewer {
         egui::Panel::bottom("viewer_bottom").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                // Link to this moment (time, 2D/3D, selected tank, 3D camera).
+                let now = ui.input(|i| i.time);
+                let link = share.clone();
+                let label = if now - self.copied_at < 2.0 { "Copied" } else { "Copy link" };
+                let b = ui.add_enabled(link.is_some(), egui::Button::new(label));
+                let b = if link.is_some() {
+                    b.on_hover_text("Copy a link to this moment: time, 2D/3D view, selected tank and 3D camera")
+                } else {
+                    b.on_disabled_hover_text("This battle is not on the website yet: upload it to get a link (right-click it in the replay list > Upload)")
+                };
+                if b.clicked() {
+                    if let Some(l) = link {
+                        ui.ctx().copy_text(l);
+                        self.copied_at = now;
+                    }
+                }
+                if now - self.copied_at < 2.0 {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                }
                 if ui.button(if self.playing { "⏸ Pause" } else { "▶ Play" }).clicked() {
                     if !self.playing && self.t >= battle.duration {
                         self.t = 0.0;
