@@ -831,6 +831,9 @@ impl App {
             if let Some(list) = &self.my_battles {
                 if list.is_empty() {
                     ui.label(RichText::new("No battles on the server.").color(Color32::from_gray(150)));
+                } else {
+                    let names = self.verified.as_ref().filter(|v| !v.is_empty()).map(|v| format!(" ({})", v.join(", "))).unwrap_or_default();
+                    ui.label(RichText::new(format!("{} battles on the server{names}", list.len())).strong());
                 }
                 let mut delete = None;
                 egui::ScrollArea::vertical().id_salt("my_battles").max_height(200.0).show(ui, |ui| {

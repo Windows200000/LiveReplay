@@ -1261,8 +1261,10 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
             }
             let st = app.st();
             let t = now();
-            // Also uploads of this player's names by an older key (same player, new install).
-            let mut battles: Vec<BattleInfo> = st.battles.values().filter(|s| owns(&st, &owner, s)).map(|s| shown(s, t)).collect();
+            // Also uploads of this player's names by an older key (same player, new install). With the
+            // Wargaming login: only battles of the names this key proved.
+            let proven = |s: &Stored| !wg::required() || st.verified.contains_key(&claim_key(&s.info.realm, &s.info.player));
+            let mut battles: Vec<BattleInfo> = st.battles.values().filter(|s| owns(&st, &owner, s) && proven(s)).map(|s| shown(s, t)).collect();
             battles.sort_by(|a, b| b.updated.cmp(&a.updated));
             Reply::json(&MyData {
                 player_names: st.claims.iter().filter(|(_, k)| **k == owner).map(|(n, _)| n.clone()).collect(),

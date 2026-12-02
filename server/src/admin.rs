@@ -57,7 +57,13 @@ async function call(method, path) {
 function say(s) { $("out").textContent = s; }
 async function act(method, path, what) {
   if (!confirm(what + "?")) return;
-  try { say(what + ": " + JSON.stringify(await call(method, path))); load(); } catch (e) { say(e.message); }
+  let msg;
+  try {
+    const r = await call(method, path);
+    msg = what + ": done" + (Array.isArray(r) ? " (" + r.length + " battles)" : "") + ". " + JSON.stringify(r);
+  } catch (e) { msg = what + ": " + e.message; }
+  await load();
+  say(msg);
 }
 const battleId = () => $("battle").value.trim().replace(/.*[\/#=]/, "");
 function table(head, rows) {
