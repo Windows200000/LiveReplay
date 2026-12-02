@@ -135,6 +135,41 @@ enum TexSrc {
     Dds(Vec<u8>),
 }
 
+/// Exposure for a map from its ground texture: a map whose ground is bright on average (snow,
+/// sand) is drawn a little darker so it doesn't glare; normal maps stay at 1. Works for any map.
+fn exposure_for(src: &TexSrc) -> f32 {
+    let decoded;
+    let img = match src {
+        TexSrc::Rgba(img) => img,
+        TexSrc::Dds(dds) => match crate::gamedata::dds::decode(dds) {
+            Some(i) => {
+                decoded = i;
+                &decoded
+            }
+            None => return 1.0,
+        },
+    };
+    let px = img.rgba.chunks_exact(4);
+    let n = px.len();
+    if n == 0 {
+        return 1.0;
+    }
+    // Every few pixels is plenty for an average.
+    let step = (n / 20_000).max(1);
+    let (mut sum, mut count) = (0.0f64, 0usize);
+    for p in img.rgba.chunks_exact(4).step_by(step) {
+        sum += (0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64) / 255.0;
+        count += 1;
+    }
+    let mean = (sum / count.max(1) as f64) as f32;
+    exposure_from_mean(mean)
+}
+
+/// Mean ground brightness (0..1) -> exposure: 1 up to a mean of 0.42, then less, at most 35% darker.
+fn exposure_from_mean(mean: f32) -> f32 {
+    (0.42 / mean.max(0.01)).clamp(0.65, 1.0)
+}
+
 /// Upload a texture with mipmaps, repeat or clamp wrapping.
 unsafe fn upload_texture(gl: &glow::Context, src: &TexSrc, clamp: bool) -> Option<glow::Texture> {
     let tex = gl.create_texture().ok();
@@ -184,6 +219,8 @@ struct Gl {
     line_prog: Option<glow::Program>,
     terrain_vao: Option<glow::VertexArray>,
     terrain_count: i32,
+    /// Exposure for this map (from how bright its ground is on average, see [`exposure_for`]).
+    exposure: f32,
     texture: Option<glow::Texture>,
     atlas: Option<glow::Texture>,
     atlas_grid: u32,
@@ -205,12 +242,16 @@ const TERRAIN_VS: &str = r#"
 layout(location=0) in vec3 a_pos; layout(location=1) in vec2 a_uv; layout(location=2) in vec3 a_n;
 uniform mat4 u_vp; out vec2 v_uv; out vec3 v_n; out vec2 v_world;
 void main(){ v_uv=a_uv; v_n=a_n; v_world=vec2(a_pos.x,-a_pos.z); gl_Position=u_vp*vec4(a_pos,1.0); }"#;
+// Soft highlight roll-off (any map): colours below the knee stay as they are, brighter ones
+// approach white gently instead of clipping (snow, sand, white stone don't glare).
+const TONE: &str = r#"
+vec3 tone(vec3 x){ float k = 0.6; vec3 over = max(x - k, 0.0); return min(x, vec3(k)) + (1.0 - k) * (1.0 - exp(-over / (1.0 - k))); }"#;
 const TERRAIN_FS: &str = r#"
 in vec2 v_uv; in vec3 v_n; in vec2 v_world; uniform sampler2D u_tex; uniform float u_bright; uniform vec3 u_circle; uniform float u_plain; out vec4 o;
 void main(){
   vec3 c = u_plain > 0.5 ? vec3(0.55) : texture(u_tex, v_uv).rgb;
   float l = 0.45 + 0.65*max(dot(normalize(v_n), normalize(vec3(-0.4,0.85,-0.35))),0.0);
-  vec3 col = c*l*u_bright;
+  vec3 col = tone(c*l*u_bright);
   if (u_circle.z > 0.0) {
     float d = abs(length(v_world - u_circle.xy) - u_circle.z);
     float w = fwidth(length(v_world - u_circle.xy)) * 1.5 + 0.6;
@@ -249,7 +290,7 @@ void main(){
     c = textureGrad(u_atlas, uv, dFdx(v_uv) * ts, dFdy(v_uv) * ts).rgb * v_col * (255.0 / 128.0);
   }
   float l = 0.45 + 0.65*abs(dot(normalize(cross(dFdx(v_pos), dFdy(v_pos))), normalize(vec3(-0.4,0.85,-0.35))));
-  o = vec4(c*l*u_bright, 1.0);
+  o = vec4(tone(c*l*u_bright), 1.0);
 }"#;
 const LINE_VS: &str = r#"
 layout(location=0) in vec3 a_pos; layout(location=1) in vec4 a_col;
@@ -263,7 +304,9 @@ unsafe fn program(gl: &glow::Context, vs: &str, fs: &str) -> Option<glow::Progra
     let mut shaders = Vec::new();
     for (ty, src) in [(glow::VERTEX_SHADER, vs), (glow::FRAGMENT_SHADER, fs)] {
         let s = gl.create_shader(ty).ok()?;
-        gl.shader_source(s, &format!("{HEADER}{src}"));
+        // Fragment shaders get the shared tone curve.
+        let tone = if ty == glow::FRAGMENT_SHADER { TONE } else { "" };
+        gl.shader_source(s, &format!("{HEADER}{tone}{src}"));
         gl.compile_shader(s);
         if !gl.get_shader_compile_status(s) {
             eprintln!("shader: {}", gl.get_shader_info_log(s));
@@ -327,6 +370,7 @@ impl Gl {
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, ibo);
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, as_bytes(&idx), glow::STATIC_DRAW);
             self.terrain_count = idx.len() as i32;
+            self.exposure = exposure_for(&p.texture);
             self.texture = upload_texture(gl, &p.texture, true);
             if let Some(a) = &p.atlas {
                 self.atlas = upload_texture(gl, &TexSrc::Dds(a.clone()), true);
@@ -373,7 +417,7 @@ impl Gl {
         if let (Some(p), Some(vao)) = (self.terrain_prog, self.terrain_vao) {
             gl.use_program(Some(p));
             gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_vp").as_ref(), false, &f.view_proj);
-            gl.uniform_1_f32(gl.get_uniform_location(p, "u_bright").as_ref(), f.brightness);
+            gl.uniform_1_f32(gl.get_uniform_location(p, "u_bright").as_ref(), f.brightness * if self.exposure > 0.0 { self.exposure } else { 1.0 });
             gl.uniform_3_f32(gl.get_uniform_location(p, "u_circle").as_ref(), f.circle[0], f.circle[1], f.circle[2]);
             gl.uniform_1_f32(gl.get_uniform_location(p, "u_plain").as_ref(), f.plain as i32 as f32);
             gl.active_texture(glow::TEXTURE0);
@@ -386,7 +430,7 @@ impl Gl {
         if let Some(p) = self.obj_prog {
             gl.use_program(Some(p));
             gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_vp").as_ref(), false, &f.view_proj);
-            gl.uniform_1_f32(gl.get_uniform_location(p, "u_bright").as_ref(), f.brightness);
+            gl.uniform_1_f32(gl.get_uniform_location(p, "u_bright").as_ref(), f.brightness * if self.exposure > 0.0 { self.exposure } else { 1.0 });
             let um = gl.get_uniform_location(p, "u_m");
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, self.atlas);
@@ -896,5 +940,18 @@ impl BattleView for View3D {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod exposure_tests {
+    use super::exposure_from_mean;
+
+    #[test]
+    fn bright_maps_get_darker_normal_ones_dont() {
+        assert_eq!(exposure_from_mean(0.30), 1.0);
+        assert_eq!(exposure_from_mean(0.42), 1.0);
+        assert!(exposure_from_mean(0.6) < 0.75);
+        assert_eq!(exposure_from_mean(0.95), 0.65);
     }
 }
