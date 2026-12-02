@@ -156,6 +156,12 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   next to each other to fill the empty space. Status: open (not started).
 - R24 (user, for the future): bushes and trees in the 3D view (from the game files, like the buildings), with a
   display setting to turn them on and off. Status: open (not started).
+  Test map (user): Prokhorovka, e.g. the user's Panhard EBR 75 battles there (23.11.2026 19:12) and the Skirmish /
+  Encounter battles below.
+- R25 (user): buildings still missing in 3D on Prokhorovka (Skirmish / Encounter battles, e.g. KR-1 13.11.2026
+  21:14:08 and the others 09.-22.11.2026); find why (general fix, all maps). Status: open (not started).
+- R26 (user): destructible buildings: pick a Prokhorovka battle with many shots into buildings and find out whether the
+  replay records their destruction (then show it in 3D, also on the 2D map if useful). Status: open (not started).
 
 ### Done
 - R21 (user): release 1.2 after a security check of everything since the first Reddit post; all GitHub builds must
