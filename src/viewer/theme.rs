@@ -320,6 +320,34 @@ pub fn icon_texture(ctx: &egui::Context, ic: Icon, mut img: crate::gamedata::dds
     ctx.load_texture(format!("icon-{ic:?}"), ci, egui::TextureOptions::LINEAR)
 }
 
+/// The same icon without its glow (only the solid shape), for small sizes such as the replay list:
+/// faint pixels dropped, the shape itself opaque.
+pub fn icon_texture_crisp(ctx: &egui::Context, ic: Icon, mut img: crate::gamedata::dds::Image) -> egui::TextureHandle {
+    let lum = |p: &[u8]| 0.3 * p[0] as f32 + 0.59 * p[1] as f32 + 0.11 * p[2] as f32;
+    let max = img.rgba.chunks_exact(4).filter(|p| p[3] > 128).map(lum).fold(1.0f32, f32::max);
+    for px in img.rgba.chunks_exact_mut(4) {
+        // The glow is the soft, half-transparent or dim part around the shape.
+        let solid = px[3] > 170 && lum(px) / max > 0.55;
+        px[0] = 255;
+        px[1] = 255;
+        px[2] = 255;
+        px[3] = if solid { 255 } else { 0 };
+    }
+    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width, img.height], &img.rgba);
+    ctx.load_texture(format!("icon-crisp-{ic:?}"), ci, egui::TextureOptions::LINEAR)
+}
+
+/// A stat icon without glow centred at `c`: the client's shape (crisp texture) when loaded, else
+/// the vector glyph.
+pub fn stat_icon_flat(p: &egui::Painter, icons: &IconTextures, ic: Icon, c: Pos2, size: f32, color: Color32) {
+    match icons.get(&ic) {
+        Some(tex) => {
+            p.image(tex.id(), Rect::from_center_size(c, Vec2::splat(size * 1.6)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), color);
+        }
+        None => icon(p, Rect::from_center_size(c, Vec2::splat(size)), ic, color),
+    }
+}
+
 /// The stat's colour, as on the player stats card.
 pub fn stat_color(ic: Icon) -> Color32 {
     match ic {

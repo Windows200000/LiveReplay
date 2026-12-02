@@ -282,7 +282,7 @@ impl Table {
                         };
                         p.rect(r, 5.0, fill, stroke, egui::StrokeKind::Inside);
                         let ic = col_icon(c);
-                        theme::stat_icon(p, icons, ic, Pos2::new(r.left() + 15.0, r.center().y), 13.0, if on { theme::stat_color(ic) } else { theme::stat_color(ic).gamma_multiply(0.45) });
+                        theme::stat_icon_flat(p, icons, ic, Pos2::new(r.left() + 15.0, r.center().y), 13.0, if on { theme::stat_color(ic) } else { theme::stat_color(ic).gamma_multiply(0.45) });
                         p.text(Pos2::new(r.left() + 28.0, r.center().y), egui::Align2::LEFT_CENTER, COLUMNS[c], egui::FontId::proportional(13.0), text);
                         if resp.clicked() {
                             self.set_shown(c, !on);
@@ -329,7 +329,7 @@ impl Table {
                 let label = egui::Button::selectable(active, RichText::new(format!("     {name}{arrow}")).strong()).wrap_mode(egui::TextWrapMode::Extend);
                 let resp = ui.put(label_rect, label).on_hover_text("Sort");
                 let icon_x = resp.rect.center().x - ui.painter().layout_no_wrap(format!("     {name}{arrow}"), egui::FontId::proportional(14.0), Color32::WHITE).size().x / 2.0 + 8.0;
-                theme::stat_icon(ui.painter(), icons, col_icon(c), Pos2::new(icon_x, resp.rect.center().y), 13.0, theme::stat_color(col_icon(c)));
+                theme::stat_icon_flat(ui.painter(), icons, col_icon(c), Pos2::new(icon_x, resp.rect.center().y), 13.0, theme::stat_color(col_icon(c)));
                 if resp.clicked() {
                     action = Action::Sort(c, if active { !sort.1 } else { c == DATE || is_num(c) });
                 }

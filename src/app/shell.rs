@@ -1105,7 +1105,7 @@ impl eframe::App for App {
         crate::viewer::player::apply_ui_scale(ctx, self.ui_scale);
         if let Some(v) = self.list_icons_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             for (ic, img) in v {
-                self.list_icons.insert(ic, crate::viewer::theme::icon_texture(ctx, ic, img));
+                self.list_icons.insert(ic, crate::viewer::theme::icon_texture_crisp(ctx, ic, img));
             }
             self.list_icons_rx = None;
         }
