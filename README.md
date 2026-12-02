@@ -155,9 +155,11 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   Status: open.
 - R21 (user): release 1.2 after a security check of everything since the first Reddit post; all GitHub builds must
   pass (the macOS arm64 job was cancelled waiting for a runner). Status: security review done (independent review of
-  `84b86cc..`), all findings fixed except one low one (see below); release next.
+  `84b86cc..`), all findings fixed except one low one (see below); version 1.2.0 pushed, release built by CI.
 
 ### Done
+- R22 (user): start with the computer is on by default again, set at the first start (when the app asks for the
+  sign-in makes no difference to Defender's machine-learning verdict; code signing would). Turn off in Settings.
 - Third security review (user, before 1.2; everything since the first Reddit post), fixed:
   - High: a Wargaming sign-in link started by someone else could give *their* key your name. Now the result only
     reaches the PC that started the sign-in: the server sends the browser on to the app's own local port
