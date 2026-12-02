@@ -876,7 +876,8 @@ fn date_secs(d: &str) -> Option<i64> {
 /// start, the replay by when the game wrote its header).
 fn resync_matches(mine: &[BattleInfo], local: &[super::library::ReplayEntry]) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for b in mine.iter().filter(|b| !b.live && b.damage <= 0) {
+    // Unknown damage (-1): the battle never got its results; uploaded again with the replay.
+    for b in mine.iter().filter(|b| !b.live && b.damage < 0) {
         let Some(t) = date_secs(&b.date) else { continue };
         let found = local.iter().filter(|e| e.damage >= 0 && e.player_name.eq_ignore_ascii_case(&b.player) && e.map == b.map_display && e.tank == b.tank).find(|e| date_secs(&e.date).is_some_and(|u| (u - t).abs() <= 180));
         if let Some(e) = found {
@@ -900,11 +901,12 @@ pub fn find_battle_link(key: &str, e: &super::library::ReplayEntry) -> Option<St
     Some(battle_link(&b.id))
 }
 
-/// Battles on the server with damage but no result (win/loss, stats), matched with the replays
+/// Battles on the server with known damage but no result (win/loss, stats), matched with the replays
 /// here that have them (same player, map, tank, start within 3 minutes).
 fn result_matches<'a>(mine: &[BattleInfo], local: &'a [super::library::ReplayEntry]) -> Vec<(String, &'a super::library::ReplayEntry)> {
     let mut out = Vec::new();
-    for b in mine.iter().filter(|b| !b.live && b.damage > 0 && b.outcome.is_none()) {
+    // Also battles with 0 damage (a real 0: the result is just as known).
+    for b in mine.iter().filter(|b| !b.live && b.damage >= 0 && b.outcome.is_none()) {
         let Some(t) = date_secs(&b.date) else { continue };
         if let Some(e) = local.iter().filter(|e| e.outcome.is_some() && e.player_name.eq_ignore_ascii_case(&b.player) && e.map == b.map_display && e.tank == b.tank).find(|e| date_secs(&e.date).is_some_and(|u| (u - t).abs() <= 180)) {
             out.push((b.id.clone(), e));
@@ -995,7 +997,7 @@ mod resync_tests {
         let f = dir.join("resync_test.wotreplay");
         std::fs::write(&f, b"x").unwrap();
         let fp = f.to_string_lossy().into_owned();
-        let server = vec![b("23.11.2026 21:45:59", 0), b("23.11.2026 22:00:00", 1500)];
+        let server = vec![b("23.11.2026 21:45:59", -1), b("23.11.2026 22:00:00", 1500)];
         // Within 3 minutes and with results: matched; the one with results on the server is not looked at.
         assert_eq!(resync_matches(&server, &[e("23.11.2026 21:46:40", 900, &fp)]), vec![f.clone()]);
         // Too far apart, or no results here either: nothing.
