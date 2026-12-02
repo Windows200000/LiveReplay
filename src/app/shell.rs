@@ -93,6 +93,7 @@ impl Default for App {
             let _ = desktop::set_autostart(true);
         }
         let uploader = Uploader::start(cfg.clone());
+        let shown_columns = cfg.replay_columns.clone();
         Self {
             updater: {
                 let (temp, status) = (PathBuf::from(&cfg.replays_dir).join("temp.wotreplay"), uploader.status.clone());
@@ -127,7 +128,11 @@ impl Default for App {
             engine: None,
             first_frame: true,
             sort: (4, true),
-            table: Table::default(),
+            table: {
+                let mut t = Table::default();
+                t.set_shown_names(&shown_columns);
+                t
+            },
         }
     }
 }
@@ -140,18 +145,8 @@ impl App {
     fn sort_entries(&mut self) {
         let keep = self.selected.and_then(|i| self.entries.get(i)).map(|e| e.path.clone());
         let (col, desc) = self.sort;
-        let text = |s: &str| s.to_lowercase();
         self.entries.sort_by(|a, b| {
-            let primary = match col {
-                0 => text(&a.player_name).cmp(&text(&b.player_name)),
-                1 => text(&a.tank).cmp(&text(&b.tank)),
-                2 => text(&a.map).cmp(&text(&b.map)),
-                3 => a.mode.cmp(&b.mode),
-                5 => a.damage.cmp(&b.damage),
-                6 => a.server.cmp(&b.server),
-                7 => a.version.cmp(&b.version),
-                _ => a.date_key().cmp(&b.date_key()),
-            };
+            let primary = super::table::compare(a, b, col);
             let primary = if desc { primary.reverse() } else { primary };
             // Ties: newest first.
             primary.then_with(|| b.date_key().cmp(&a.date_key()))
@@ -358,6 +353,7 @@ impl App {
             self.open_live();
         }
 
+        let columns_before = self.table.shown_names();
         egui::CentralPanel::default().show(ui, |ui| match self.table.show(ui, &self.entries, &mut self.selected, self.sort) {
             Action::Open(p) => self.open_viewer(PathBuf::from(p)),
             Action::Sort(col, desc) => {
@@ -391,6 +387,11 @@ impl App {
             }
             Action::None => {}
         });
+        let columns_now = self.table.shown_names();
+        if columns_now != columns_before {
+            self.cfg.replay_columns = columns_now;
+            self.cfg.save();
+        }
     }
 
     /// Asked once before anything is uploaded.

@@ -20,9 +20,53 @@ pub struct ReplayEntry {
     pub mode: String,
     /// As written by the game: "dd.mm.yyyy hh:mm:ss".
     pub date: String,
+    /// Damage dealt; -1 = unknown (no battle results).
     pub damage: i64,
+    /// 1 = win, 0 = loss, 2 = draw; None = unknown (no results).
+    pub outcome: Option<u8>,
+    /// The other result numbers in `STAT_NAMES` order (after Damage); -1 = unknown. Empty = all unknown.
+    pub stats: Vec<i64>,
     pub server: String,
     pub version: String,
+}
+
+/// Result columns after Damage, in the order of `ReplayEntry::stats`.
+pub const STAT_KEYS: [&str; 11] = ["Assisted", "Blocked", "Kills", "Spotted", "Shots", "Hits", "Pens", "XP", "Credits", "Received", "Lifetime"];
+
+/// What the battle results say about the recording player, from either source (the replay's own
+/// results block or the game's cached results): (damage, outcome, the other numbers).
+pub fn own_stats(results: &serde_json::Value) -> Option<(i64, Option<u8>, Vec<i64>)> {
+    let first = results.get(0)?;
+    let common = first.get("common");
+    // The player's vehicle entry: `personal` of a replay, `vehicles` of the cache (checked by what it holds).
+    let veh = first
+        .get("personal")
+        .and_then(|p| p.as_object())
+        .and_then(|p| p.values().find(|v| v.get("damageDealt").is_some()))
+        .or_else(|| first.get("vehicles").and_then(|p| p.as_object()).and_then(|p| p.values().filter_map(|l| l.get(0)).find(|v| v.get("damageDealt").is_some() && v.get("xp").is_some())))?;
+    let n = |k: &str| veh.get(k).and_then(|x| x.as_i64());
+    let damage = n("damageDealt")?;
+    let assisted = [n("damageAssistedRadio"), n("damageAssistedTrack"), n("damageAssistedStun")];
+    let assisted = if assisted.iter().all(Option::is_none) { -1 } else { assisted.iter().flatten().sum() };
+    let stats = vec![
+        assisted,
+        n("damageBlockedByArmor").unwrap_or(-1),
+        n("kills").unwrap_or(-1),
+        n("spotted").unwrap_or(-1),
+        n("shots").unwrap_or(-1),
+        n("directEnemyHits").unwrap_or(-1),
+        n("piercingEnemyHits").unwrap_or(-1),
+        n("xp").unwrap_or(-1),
+        n("credits").unwrap_or(-1),
+        n("damageReceived").unwrap_or(-1),
+        n("lifeTime").unwrap_or(-1),
+    ];
+    let outcome = match (common.and_then(|c| c.get("winnerTeam")).and_then(|x| x.as_i64()), n("team")) {
+        (Some(0), _) => Some(2),
+        (Some(w), Some(t)) => Some(u8::from(w == t)),
+        _ => None,
+    };
+    Some((damage, outcome, stats))
 }
 
 impl ReplayEntry {
@@ -97,6 +141,8 @@ pub fn live_entry(path: &Path, b: &crate::replay::battle::Battle, game: &GameDat
         mode: mode_label(b.battle_type, &b.gameplay, Some(game)),
         date: local_date(started),
         damage: -1,
+        outcome: None,
+        stats: Vec::new(),
         server: b.server_realm.clone(),
         version: game.client_version(),
     }
@@ -161,20 +207,24 @@ pub fn summarize(path: &Path, game: Option<&GameData>) -> Option<ReplayEntry> {
         .and_then(|(nation, tag)| game?.vehicle(&format!("{nation}:{tag}")))
         .map(|v| v.name)
         .unwrap_or(vehicle);
-    let damage = info.get("damageDealt").and_then(|v| v.as_i64()).filter(|&d| d > 0).or_else(|| {
-        let personal = file.results()?.get(0)?.get("personal")?.as_object()?.values().next()?.get("damageDealt")?.as_i64();
-        personal
-    });
-    // Left before the end (no results block): the game's cached results, if archived.
-    let damage = damage.or_else(|| {
+    // The replay's own results block, else (left before the end) the game's cached results.
+    let own = file.results().and_then(own_stats).or_else(|| {
         if file.results().is_some() {
             return None;
         }
         let vehicles = info.get("vehicles")?.as_object()?;
         let ids: Vec<i32> = vehicles.keys().filter_map(|k| k.parse().ok()).collect();
         let me = vehicles.iter().find(|(_, v)| v.get("name").and_then(|n| n.as_str()) == Some(player_name.as_str()))?.0;
-        crate::replay::cached_results::results_for(&ids)?.get(0)?.get("vehicles")?.get(me)?.get(0)?.get("damageDealt")?.as_i64()
+        let cached = crate::replay::cached_results::results_for(&ids)?;
+        let mine = cached.get(0)?.get("vehicles")?.get(me)?.get(0)?.clone();
+        // Cached battles have no `personal` block: the player's own entry is wrapped as one.
+        let wrapped = serde_json::json!([{ "common": cached.get(0)?.get("common").cloned().unwrap_or_default(), "personal": { "me": mine } }]);
+        own_stats(&wrapped)
     });
+    let (damage, outcome, stats) = match own {
+        Some((d, o, s)) => (Some(d), o, s),
+        None => (info.get("damageDealt").and_then(|v| v.as_i64()).filter(|&d| d > 0), None, Vec::new()),
+    };
     Some(ReplayEntry {
         path: path.to_string_lossy().into_owned(),
         player_name,
@@ -184,6 +234,8 @@ pub fn summarize(path: &Path, game: Option<&GameData>) -> Option<ReplayEntry> {
         date: text("dateTime"),
         // -1 = unknown (no results block and none cached): shown as "-", never as 0.
         damage: damage.unwrap_or(-1),
+        outcome,
+        stats,
         server: text("serverName"),
         version: text("clientVersionFromXml"),
     })
@@ -195,7 +247,7 @@ struct Index {
     files: HashMap<String, (u64, u64, ReplayEntry)>,
 }
 
-const INDEX_VERSION: u32 = 3;
+const INDEX_VERSION: u32 = 4;
 
 fn index_path() -> Option<PathBuf> {
     crate::dirs::config_dir().map(|d| d.join(format!("library-v{INDEX_VERSION}.json")))
@@ -268,4 +320,24 @@ pub fn scan(dir: PathBuf, game_dir: String) -> mpsc::Receiver<ScanEvent> {
         let _ = tx.send(ScanEvent::Finished(index.files.into_values().map(|(_, _, e)| e).collect()));
     });
     rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn own_stats_win_loss_unknown() {
+        let v = |team| json!({"team": team, "damageDealt": 1200, "damageAssistedRadio": 100, "damageAssistedTrack": 50, "kills": 2, "xp": 900, "lifeTime": 305});
+        let win = json!([{ "common": {"winnerTeam": 1}, "personal": { "avatar": {"x": 1}, "1": v(1) } }]);
+        let (d, o, st) = own_stats(&win).unwrap();
+        assert_eq!((d, o, st[0], st[2], st[10]), (1200, Some(1), 150, 2, 305));
+        assert_eq!(st[1], -1); // not in the data: unknown, not 0
+        let loss = json!([{ "common": {"winnerTeam": 2}, "personal": { "1": v(1) } }]);
+        assert_eq!(own_stats(&loss).unwrap().1, Some(0));
+        let draw = json!([{ "common": {"winnerTeam": 0}, "personal": { "1": v(1) } }]);
+        assert_eq!(own_stats(&draw).unwrap().1, Some(2));
+        assert!(own_stats(&json!([{ "common": {} }])).is_none());
+    }
 }

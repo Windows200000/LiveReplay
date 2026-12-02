@@ -1424,27 +1424,34 @@ fn stats_panel(ui: &mut egui::Ui, icons: &super::theme::IconTextures, b: &Battle
         ui.end_row();
     });
 
-    // End-of-battle results (complete replays)
-    if let Some(f) = &v.final_stats {
-        if t >= b.duration - 0.5 || pinned {
-            ui.add_space(4.0);
-            ui.label(RichText::new("BATTLE RESULT").size(10.5).color(theme::MUTED));
-            let g = |k: &str| f.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
-            egui::Grid::new(("final", id, pinned)).num_columns(2).spacing([8.0, 8.0]).show(ui, |ui| {
-                theme::stat_tile(ui, icons, Icon::Damage, Color32::from_rgb(140, 220, 70), &g("damageDealt").to_string(), "Damage", tile_w);
-                theme::stat_tile(ui, icons, Icon::Assist, Color32::from_rgb(140, 220, 70), &(g("damageAssistedRadio") + g("damageAssistedTrack") + g("damageAssistedStun")).to_string(), "Assisted", tile_w);
-                ui.end_row();
-                theme::stat_tile(ui, icons, Icon::Blocked, Color32::from_rgb(90, 160, 255), &g("damageBlockedByArmor").to_string(), "Blocked", tile_w);
-                theme::stat_tile(ui, icons, Icon::Spotted, Color32::from_rgb(140, 220, 70), &g("spotted").to_string(), "Spotted", tile_w);
-                ui.end_row();
-                theme::stat_tile(ui, icons, Icon::Kills, Color32::from_rgb(235, 75, 60), &g("kills").to_string(), "Kills", tile_w);
-                theme::stat_tile(ui, icons, Icon::Shots, Color32::from_rgb(140, 220, 70), &format!("{}/{}/{}", g("shots"), g("directEnemyHits"), g("piercingEnemyHits")), "Shots/hits/pens", tile_w);
-                ui.end_row();
-                theme::stat_tile(ui, icons, Icon::Xp, Color32::from_rgb(255, 210, 70), &g("xp").to_string(), "XP", tile_w);
-                theme::stat_tile(ui, icons, Icon::Clock, Color32::from_gray(160), &fmt_clock(g("lifeTime") as f32), "Lifetime", tile_w);
-                ui.end_row();
-            });
-        }
+    // End-of-battle results: "-" for everything until the game has them (battle left early or
+    // interrupted), never a rough value of our own.
+    if t >= b.duration - 0.5 || pinned {
+        ui.add_space(4.0);
+        ui.label(RichText::new("BATTLE RESULT").size(10.5).color(theme::MUTED));
+        let f = v.final_stats.as_ref();
+        let g = |k: &str| f.and_then(|f| f.get(k)).and_then(|x| x.as_i64());
+        let n = |k: &str| g(k).map_or("-".to_string(), |x| x.to_string());
+        let assisted = {
+            let a = [g("damageAssistedRadio"), g("damageAssistedTrack"), g("damageAssistedStun")];
+            if a.iter().all(Option::is_none) { "-".to_string() } else { a.iter().flatten().sum::<i64>().to_string() }
+        };
+        let shots = if g("shots").is_none() { "-".to_string() } else { format!("{}/{}/{}", n("shots"), n("directEnemyHits"), n("piercingEnemyHits")) };
+        let life = g("lifeTime").map_or("-".to_string(), |x| fmt_clock(x as f32));
+        egui::Grid::new(("final", id, pinned)).num_columns(2).spacing([8.0, 8.0]).show(ui, |ui| {
+            theme::stat_tile(ui, icons, Icon::Damage, Color32::from_rgb(140, 220, 70), &n("damageDealt"), "Damage", tile_w);
+            theme::stat_tile(ui, icons, Icon::Assist, Color32::from_rgb(140, 220, 70), &assisted, "Assisted", tile_w);
+            ui.end_row();
+            theme::stat_tile(ui, icons, Icon::Blocked, Color32::from_rgb(90, 160, 255), &n("damageBlockedByArmor"), "Blocked", tile_w);
+            theme::stat_tile(ui, icons, Icon::Spotted, Color32::from_rgb(140, 220, 70), &n("spotted"), "Spotted", tile_w);
+            ui.end_row();
+            theme::stat_tile(ui, icons, Icon::Kills, Color32::from_rgb(235, 75, 60), &n("kills"), "Kills", tile_w);
+            theme::stat_tile(ui, icons, Icon::Shots, Color32::from_rgb(140, 220, 70), &shots, "Shots/hits/pens", tile_w);
+            ui.end_row();
+            theme::stat_tile(ui, icons, Icon::Xp, Color32::from_rgb(255, 210, 70), &n("xp"), "XP", tile_w);
+            theme::stat_tile(ui, icons, Icon::Clock, Color32::from_gray(160), &life, "Lifetime", tile_w);
+            ui.end_row();
+        });
     }
     ui.add_space(2.0);
     ui.label(RichText::new("Live stats as seen by the recording player").size(10.0).color(theme::MUTED));

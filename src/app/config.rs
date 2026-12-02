@@ -34,6 +34,8 @@ pub struct Config {
     pub update_notify: bool,
     /// Windows: install new versions by itself (used from the next start).
     pub auto_update: bool,
+    /// Columns shown in the replay list (empty = the defaults).
+    pub replay_columns: Vec<String>,
 }
 
 impl Default for Config {
@@ -52,6 +54,7 @@ impl Default for Config {
             close_to_tray: true,
             update_notify: true,
             auto_update: true,
+            replay_columns: Vec::new(),
         }
     }
 }

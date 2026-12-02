@@ -9,10 +9,65 @@ use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use crate::app::library::ReplayEntry as ReplayInfo;
 use crate::viewer::theme;
 
-pub const COLUMNS: [&str; 8] = ["Player", "Tank", "Map", "Mode", "Date", "Damage", "Server", "Version"];
-const WIDTHS: [f32; 8] = [150.0, 190.0, 140.0, 200.0, 150.0, 80.0, 90.0, 230.0];
+pub const COLUMNS: [&str; NCOLS] = [
+    "Player", "Tank", "Map", "Mode", "Date", "Result", "Damage", "Assisted", "Blocked", "Kills", "Spotted", "Shots", "Hits", "Pens", "XP", "Credits", "Received",
+    "Lifetime", "Server", "Version",
+];
+const WIDTHS: [f32; NCOLS] = [150.0, 190.0, 140.0, 200.0, 150.0, 70.0, 80.0, 80.0, 80.0, 60.0, 70.0, 60.0, 60.0, 60.0, 70.0, 80.0, 80.0, 80.0, 90.0, 230.0];
+pub const NCOLS: usize = 20;
 const DATE: usize = 4;
-const DAMAGE: usize = 5;
+const RESULT: usize = 5;
+/// Number columns (Damage ... Lifetime): range filter, sorted by value, "-" when unknown.
+const NUM_FIRST: usize = 6;
+const NUM_LAST: usize = 17;
+const LIFETIME: usize = 17;
+/// Shown until the user chooses (the original columns plus Result).
+const DEFAULT_SHOWN: [usize; 9] = [0, 1, 2, 3, 4, 5, 6, 18, 19];
+
+fn is_num(c: usize) -> bool {
+    (NUM_FIRST..=NUM_LAST).contains(&c)
+}
+
+/// A number column's value; -1 = unknown.
+fn num(info: &ReplayInfo, c: usize) -> i64 {
+    if c == NUM_FIRST {
+        info.damage
+    } else {
+        info.stats.get(c - NUM_FIRST - 1).copied().unwrap_or(-1)
+    }
+}
+
+/// Sort order of two replays in a column.
+pub fn compare(a: &ReplayInfo, b: &ReplayInfo, c: usize) -> std::cmp::Ordering {
+    let text = |s: &str| s.to_lowercase();
+    // Result: win, draw, loss, unknown.
+    let rank = |r: &ReplayInfo| match r.outcome {
+        Some(1) => 3,
+        Some(2) => 2,
+        Some(_) => 1,
+        None => 0,
+    };
+    match c {
+        0 => text(&a.player_name).cmp(&text(&b.player_name)),
+        1 => text(&a.tank).cmp(&text(&b.tank)),
+        2 => text(&a.map).cmp(&text(&b.map)),
+        3 => a.mode.cmp(&b.mode),
+        RESULT => rank(a).cmp(&rank(b)),
+        c if is_num(c) => num(a, c).cmp(&num(b, c)),
+        18 => a.server.cmp(&b.server),
+        19 => a.version.cmp(&b.version),
+        _ => a.date_key().cmp(&b.date_key()),
+    }
+}
+
+/// Row tint by result: light green for a win, light red for a loss.
+fn result_tint(r: &ReplayInfo) -> Option<Color32> {
+    match r.outcome {
+        Some(1) => Some(Color32::from_rgba_unmultiplied(120, 220, 120, 34)),
+        Some(0) => Some(Color32::from_rgba_unmultiplied(235, 110, 110, 38)),
+        _ => None,
+    }
+}
 const ROW_H: f32 = 26.0;
 
 /// A calendar day as (year, month, day).
@@ -25,8 +80,18 @@ pub fn cell(info: &ReplayInfo, col: usize) -> String {
         2 => info.map.clone(),
         3 => info.mode.clone(),
         4 => info.date.clone(),
-        5 => if info.damage < 0 { "-".into() } else { info.damage.to_string() },
-        6 => info.server.clone(),
+        RESULT => match info.outcome {
+            Some(1) => "Win".into(),
+            Some(2) => "Draw".into(),
+            Some(_) => "Loss".into(),
+            None => "-".into(),
+        },
+        c if is_num(c) => match num(info, c) {
+            v if v < 0 => "-".into(),
+            v if c == LIFETIME => format!("{}:{:02}", v / 60, v % 60),
+            v => v.to_string(),
+        },
+        18 => info.server.clone(),
         _ => info.version.clone(),
     }
 }
@@ -59,14 +124,17 @@ fn weekday(y: i32, m: u32, d: u32) -> u32 {
 #[derive(Default)]
 pub struct Table {
     /// Allowed values per text column (None = no filter).
-    values: [Option<BTreeSet<String>>; 8],
+    values: [Option<BTreeSet<String>>; NCOLS],
     /// Inclusive date range.
     dates: Option<(Day, Day)>,
-    damage: Option<(i64, i64)>,
+    /// Allowed range per number column.
+    ranges: [Option<(i64, i64)>; NCOLS],
+    /// Which columns are shown (empty = the defaults).
+    shown: Vec<bool>,
     /// Calendar month being shown and a drag in progress.
     cal_month: Option<(i32, u32)>,
     cal_drag: Option<Day>,
-    search: [String; 8],
+    search: [String; NCOLS],
     /// Filter menu that was just opened: its search field takes the keyboard.
     focus_search: Option<usize>,
 }
@@ -100,7 +168,7 @@ fn funnel(p: &egui::Painter, c: Pos2, r: f32, color: Color32) {
 
 impl Table {
     pub fn any_filter(&self) -> bool {
-        self.values.iter().any(Option::is_some) || self.dates.is_some() || self.damage.is_some()
+        self.values.iter().any(Option::is_some) || self.dates.is_some() || self.ranges.iter().any(Option::is_some)
     }
 
     pub fn passes(&self, r: &ReplayInfo) -> bool {
@@ -117,12 +185,37 @@ impl Table {
                 _ => return false,
             }
         }
-        if let Some((lo, hi)) = self.damage {
-            if r.damage.max(0) < lo || r.damage.max(0) > hi {
-                return false;
+        for c in NUM_FIRST..=NUM_LAST {
+            if let Some((lo, hi)) = self.ranges[c] {
+                let v = num(r, c).max(0);
+                if v < lo || v > hi {
+                    return false;
+                }
             }
         }
         true
+    }
+
+    pub fn is_shown(&self, c: usize) -> bool {
+        self.shown.get(c).copied().unwrap_or_else(|| DEFAULT_SHOWN.contains(&c))
+    }
+
+    fn set_shown(&mut self, c: usize, on: bool) {
+        let all: Vec<bool> = (0..NCOLS).map(|i| self.is_shown(i)).collect();
+        self.shown = all;
+        self.shown[c] = on;
+    }
+
+    /// Names of the shown columns (saved in the settings; empty = the defaults).
+    pub fn shown_names(&self) -> Vec<String> {
+        if self.shown.is_empty() {
+            return Vec::new();
+        }
+        (0..NCOLS).filter(|&c| self.is_shown(c)).map(|c| COLUMNS[c].to_string()).collect()
+    }
+
+    pub fn set_shown_names(&mut self, names: &[String]) {
+        self.shown = if names.is_empty() { Vec::new() } else { COLUMNS.iter().map(|c| names.iter().any(|n| n == c)).collect() };
     }
 
     fn filter_by_value(&mut self, col: usize, value: String) {
@@ -132,9 +225,9 @@ impl Table {
                     self.dates = Some((d, d));
                 }
             }
-            DAMAGE => {
+            c if is_num(c) => {
                 if let Ok(v) = value.parse::<i64>() {
-                    self.damage = Some((v, v));
+                    self.ranges[c] = Some((v, v));
                 }
             }
             _ => self.values[col] = Some(BTreeSet::from([value])),
@@ -144,7 +237,7 @@ impl Table {
     fn clear(&mut self, col: usize) {
         match col {
             DATE => self.dates = None,
-            DAMAGE => self.damage = None,
+            c if is_num(c) => self.ranges[c] = None,
             _ => self.values[col] = None,
         }
     }
@@ -152,7 +245,7 @@ impl Table {
     fn is_filtered(&self, col: usize) -> bool {
         match col {
             DATE => self.dates.is_some(),
-            DAMAGE => self.damage.is_some(),
+            c if is_num(c) => self.ranges[c].is_some(),
             _ => self.values[col].is_some(),
         }
     }
@@ -163,19 +256,33 @@ impl Table {
 
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} of {} replays", visible.len(), replays.len())).color(theme::MUTED));
+            ui.menu_button("Columns", |ui| {
+                for c in 0..NCOLS {
+                    let mut on = self.is_shown(c);
+                    if ui.checkbox(&mut on, COLUMNS[c]).changed() {
+                        self.set_shown(c, on);
+                    }
+                }
+                ui.separator();
+                if ui.button("Reset to default").clicked() {
+                    self.shown.clear();
+                }
+            });
             if self.any_filter() && ui.small_button("Clear filters").clicked() {
-                *self = Table { cal_month: self.cal_month, ..Default::default() };
+                *self = Table { cal_month: self.cal_month, shown: std::mem::take(&mut self.shown), ..Default::default() };
             }
         });
 
-        let total_w: f32 = WIDTHS.iter().sum();
+        let cols: Vec<usize> = (0..NCOLS).filter(|&c| self.is_shown(c)).collect();
+        let total_w: f32 = cols.iter().map(|&c| WIDTHS[c]).sum::<f32>().max(100.0);
         egui::ScrollArea::horizontal().auto_shrink([false; 2]).show(ui, |ui| {
             ui.set_min_width(total_w);
             // Header: one cell per column at exactly the column's position; click = sort,
             // funnel = filter popup.
             let (hrect, _) = ui.allocate_exact_size(Vec2::new(total_w, 28.0), Sense::hover());
             let mut x = hrect.left();
-            for (c, name) in COLUMNS.iter().enumerate() {
+            for &c in &cols {
+                let name = &COLUMNS[c];
                 let cell_rect = Rect::from_min_size(Pos2::new(x, hrect.top()), Vec2::new(WIDTHS[c], hrect.height()));
                 x += WIDTHS[c];
                 let funnel_rect = Rect::from_center_size(Pos2::new(cell_rect.right() - 14.0, cell_rect.center().y), Vec2::splat(20.0));
@@ -184,7 +291,7 @@ impl Table {
                 let arrow = if !active { "" } else if sort.1 { " \u{2B07}" } else { " \u{2B06}" };
                 let label = egui::Button::selectable(active, RichText::new(format!("{name}{arrow}")).strong());
                 if ui.put(label_rect, label).on_hover_text("Sort").clicked() {
-                    action = Action::Sort(c, if active { !sort.1 } else { matches!(c, DATE | DAMAGE) });
+                    action = Action::Sort(c, if active { !sort.1 } else { c == DATE || is_num(c) });
                 }
                 let resp = ui.interact(funnel_rect, ui.scope_id().with(("filter", c)), Sense::click()).on_hover_text("Filter");
                 let color = if self.is_filtered(c) {
@@ -225,10 +332,15 @@ impl Table {
                     } else {
                         Color32::TRANSPARENT
                     };
-                    p.rect_filled(rect, 4.0, bg);
+                    if let Some(tint) = result_tint(info) {
+                        p.rect_filled(rect, 4.0, tint);
+                    }
+                    if is_sel || hovered || result_tint(info).is_none() {
+                        p.rect_filled(rect, 4.0, bg);
+                    }
                     let mut x = rect.left();
                     let mut hovered_col = None;
-                    for c in 0..COLUMNS.len() {
+                    for &c in &cols {
                         let cr = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(WIDTHS[c], ROW_H));
                         if hovered && pointer.map(|pt| cr.contains(pt)).unwrap_or(false) {
                             hovered_col = Some(c);
@@ -236,7 +348,13 @@ impl Table {
                             p.rect_stroke(cr.shrink(1.0), 4.0, Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.5)), egui::StrokeKind::Middle);
                         }
                         let text = cell(info, c);
-                        let galley = p.layout_no_wrap(text, egui::FontId::proportional(13.5), if is_sel { theme::TEXT } else { Color32::from_gray(205) });
+                        let color = match (c, info.outcome) {
+                            (RESULT, Some(1)) => Color32::from_rgb(150, 235, 150),
+                            (RESULT, Some(0)) => Color32::from_rgb(245, 140, 140),
+                            _ if is_sel => theme::TEXT,
+                            _ => Color32::from_gray(205),
+                        };
+                        let galley = p.layout_no_wrap(text, egui::FontId::proportional(13.5), color);
                         let clip = p.with_clip_rect(cr.shrink2(Vec2::new(6.0, 0.0)));
                         clip.galley(Pos2::new(cr.left() + 8.0, cr.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
                         x += WIDTHS[c];
@@ -303,7 +421,7 @@ impl Table {
         ui.set_min_width(240.0);
         match c {
             DATE => self.date_filter(ui, replays),
-            DAMAGE => self.damage_filter(ui, replays),
+            c if is_num(c) => self.range_filter(ui, c, replays),
             _ => self.value_filter(ui, c, replays),
         }
         ui.separator();
@@ -358,9 +476,9 @@ impl Table {
         });
     }
 
-    fn damage_filter(&mut self, ui: &mut egui::Ui, replays: &[ReplayInfo]) {
-        let max_dmg = replays.iter().map(|r| r.damage).max().unwrap_or(0).max(1);
-        let (mut lo, mut hi) = self.damage.unwrap_or((0, max_dmg));
+    fn range_filter(&mut self, ui: &mut egui::Ui, c: usize, replays: &[ReplayInfo]) {
+        let max_dmg = replays.iter().map(|r| num(r, c)).max().unwrap_or(0).max(1);
+        let (mut lo, mut hi) = self.ranges[c].unwrap_or((0, max_dmg));
         // Two-handle range slider.
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(220.0), 26.0), Sense::click_and_drag());
         let to_x = |v: i64| rect.left() + 8.0 + (v as f32 / max_dmg as f32) * (rect.width() - 16.0);
@@ -388,7 +506,7 @@ impl Table {
             ui.label("Max");
             ui.add(egui::DragValue::new(&mut hi).range(lo..=max_dmg.max(lo)).speed(10.0));
         });
-        self.damage = if lo == 0 && hi == max_dmg { None } else { Some((lo, hi)) };
+        self.ranges[c] = if lo == 0 && hi == max_dmg { None } else { Some((lo, hi)) };
     }
 
     fn date_filter(&mut self, ui: &mut egui::Ui, replays: &[ReplayInfo]) {
