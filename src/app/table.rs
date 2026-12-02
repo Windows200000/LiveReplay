@@ -67,11 +67,13 @@ fn col_icon(c: usize) -> theme::Icon {
     [Player, Tank, Map, Mode, Date, Result, Damage, Assist, Blocked, Kills, Spotted, Shots, Hits, Pens, Xp, Credits, Received, Clock, Server, Version][c]
 }
 
-/// Row tint by result: light green for a win, light red for a loss.
+/// Row tint by result: light green for a win, light red for a loss, grey for a draw.
 fn result_tint(r: &ReplayInfo) -> Option<Color32> {
     match r.outcome {
         Some(1) => Some(Color32::from_rgba_unmultiplied(120, 220, 120, 34)),
         Some(0) => Some(Color32::from_rgba_unmultiplied(235, 110, 110, 38)),
+        // Draw: grey; no result: no tint.
+        Some(2) => Some(Color32::from_rgba_unmultiplied(170, 170, 170, 34)),
         _ => None,
     }
 }
