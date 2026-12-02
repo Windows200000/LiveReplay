@@ -354,7 +354,9 @@ pub fn stat_color(ic: Icon) -> Color32 {
         Icon::Kills => Color32::from_rgb(235, 75, 60),
         Icon::Blocked => Color32::from_rgb(90, 160, 255),
         Icon::Received => Color32::from_rgb(255, 150, 50),
-        Icon::Xp | Icon::Credits | Icon::Result => Color32::from_rgb(255, 210, 70),
+        Icon::Xp | Icon::Result => Color32::from_rgb(255, 210, 70),
+        // Credits: silver, as in the game.
+        Icon::Credits => Color32::from_rgb(200, 205, 215),
         Icon::Clock => Color32::from_gray(160),
         Icon::Damage | Icon::Assist | Icon::Spotted | Icon::Shots | Icon::Shell | Icon::Hits | Icon::Pens => Color32::from_rgb(140, 220, 70),
         _ => Color32::from_gray(185),

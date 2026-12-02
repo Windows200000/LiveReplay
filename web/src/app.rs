@@ -279,6 +279,8 @@ pub struct WebApp {
     filter_changed_at: Option<f64>,
     icons: Option<Arc<IconPack>>,
     icons_state: u8, // 0 = not asked, 1 = loading, 2 = done
+    /// The game's stat icons (from the icon pack the apps upload) for the battle list, as in the app.
+    list_icons: livereplay::viewer::theme::IconTextures,
     open: Option<Open>,
     serial: u64,
     route: String,
@@ -346,6 +348,7 @@ impl WebApp {
             filter_changed_at: None,
             icons: None,
             icons_state: 0,
+            list_icons: Default::default(),
             open: None,
             serial: 0,
             route: String::new(),
@@ -515,6 +518,14 @@ impl WebApp {
             Ev::Icons(p) => {
                 self.icons = p.map(Arc::new);
                 self.icons_state = 2;
+                // The same icons as the desktop list (the client's, without their glow).
+                if let Some(pack) = &self.icons {
+                    for ic in livereplay::viewer::theme::Icon::ALL {
+                        if let Some(img) = pack.get(ic) {
+                            self.list_icons.insert(ic, livereplay::viewer::theme::icon_texture_crisp(ctx, ic, img));
+                        }
+                    }
+                }
             }
             Ev::Info(s, r) => {
                 let Some(o) = self.open.as_mut().filter(|o| o.serial == s) else { return };
@@ -675,6 +686,13 @@ impl WebApp {
 
     fn battles_page(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
+        // The game's stat icons for the list's columns (also before any battle is opened).
+        if self.icons_state == 0 {
+            self.icons_state = 1;
+            fetch::get(ctx, format!("/api/assets/{}", livereplay::net::ICONS_ASSET), String::new(), self.tx.clone(), |r| {
+                Ev::Icons(r.ok().filter(|r| r.ok()).and_then(|r| decode_pack(&r.body)))
+            });
+        }
         let t = ctx.input(|i| i.time);
         let signed_in = self.wg.as_ref().is_some_and(|w| !w.player.is_empty());
         if t >= self.next_live && !self.live_loading && (!self.codes.is_empty() || signed_in) {
@@ -836,7 +854,7 @@ impl WebApp {
                 // column chooser; flat vector icons (no game textures on the website).
                 let battles = &list.battles;
                 let mut selected = None;
-                let icons = livereplay::viewer::theme::IconTextures::default();
+                let icons = self.list_icons.clone();
                 let action = self.table.show(ui, battles, &mut selected, self.sort, &icons, |ui, idx, _| {
                     let id = battles[idx].id.clone();
                     if ui.button("Copy link").clicked() {
