@@ -139,6 +139,7 @@ What's planned, what's done, and the project rules. Kept up to date with every c
 - Every push to main is a release (CI `publish` job): `Cargo.toml` sets major.minor, CI counts the last number up
   (one more than the newest `v<major.minor>.x` release) and builds the apps with that version, so their self-update
   finds it; the rolling pre-release `latest-build` is updated too.
+- Desktop app and website share every piece of code they can (viewer, 2D/3D players, list, stats, theme); only what really differs (file access vs. server requests, desktop-only actions, storage) is platform-specific.
 - Always merge finished work into `main` and push it (the user's server update script deploys `main`).
 - Finish the client before the server.
 - Number every user request (R1, R2, ...) in the roadmap's Open list the moment it is made; check the list before finishing.
