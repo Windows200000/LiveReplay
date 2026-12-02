@@ -30,8 +30,8 @@ pub struct ReplayEntry {
     pub version: String,
 }
 
-/// Result columns after Damage, in the order of `ReplayEntry::stats`.
-pub const STAT_KEYS: [&str; 11] = ["Assisted", "Blocked", "Kills", "Spotted", "Shots", "Hits", "Pens", "XP", "Credits", "Received", "Lifetime"];
+/// Result columns after Damage, in the order of `ReplayEntry::stats` (the same as on the server).
+pub use crate::net::api::STAT_KEYS;
 
 /// What the battle results say about the recording player, from either source (the replay's own
 /// results block or the game's cached results): (damage, outcome, the other numbers).
@@ -72,11 +72,40 @@ pub fn own_stats(results: &serde_json::Value) -> Option<(i64, Option<u8>, Vec<i6
 impl ReplayEntry {
     /// Sortable form of the date ("yyyymmddhhmmss").
     pub fn date_key(&self) -> String {
-        let (day, time) = self.date.split_once(' ').unwrap_or((&self.date, ""));
-        match day.split('.').collect::<Vec<_>>()[..] {
-            [d, m, y] => format!("{y}{m:0>2}{d:0>2}{}", time.replace(':', "")),
-            _ => self.date.clone(),
-        }
+        crate::viewer::battle_table::date_key(&self.date)
+    }
+}
+
+impl crate::viewer::battle_table::BattleRow for ReplayEntry {
+    fn player(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(&self.player_name)
+    }
+    fn tank(&self) -> &str {
+        &self.tank
+    }
+    fn map(&self) -> &str {
+        &self.map
+    }
+    fn mode(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(&self.mode)
+    }
+    fn date(&self) -> &str {
+        &self.date
+    }
+    fn outcome(&self) -> Option<u8> {
+        self.outcome
+    }
+    fn damage(&self) -> i64 {
+        self.damage
+    }
+    fn stats(&self) -> &[i64] {
+        &self.stats
+    }
+    fn server(&self) -> &str {
+        &self.server
+    }
+    fn version(&self) -> &str {
+        &self.version
     }
 }
 

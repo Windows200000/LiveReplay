@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, RichText};
 
 use super::config::Config;
 use super::library::{self, ReplayEntry, ScanEvent};
-use super::table::{Action, Table};
+use super::table::{self, Action, Extra, Table};
 use super::desktop;
 use super::update::{self, Updater};
 use super::upload::{self, Uploader};
@@ -173,7 +173,7 @@ impl App {
         let keep = self.selected.and_then(|i| self.entries.get(i)).map(|e| e.path.clone());
         let (col, desc) = self.sort;
         self.entries.sort_by(|a, b| {
-            let primary = super::table::compare(a, b, col);
+            let primary = table::compare(a, b, col);
             let primary = if desc { primary.reverse() } else { primary };
             // Ties: newest first.
             primary.then_with(|| b.date_key().cmp(&a.date_key()))
@@ -397,13 +397,20 @@ impl App {
         }
 
         let columns_before = self.table.shown_names();
-        egui::CentralPanel::default().show(ui, |ui| match self.table.show(ui, &self.entries, &mut self.selected, self.sort, &self.list_icons) {
-            Action::Open(p) => self.open_viewer(PathBuf::from(p)),
+        let entries = &self.entries;
+        let action = egui::CentralPanel::default().show(ui, |ui| self.table.show(ui, entries, &mut self.selected, self.sort, &self.list_icons, |ui, idx, visible| table::menu(ui, entries, idx, visible))).inner;
+        match action {
+            Action::Open(i) => {
+                if let Some(e) = self.entries.get(i) {
+                    self.open_viewer(PathBuf::from(e.path.clone()));
+                }
+            }
+            Action::Other(Extra::Open(p)) => self.open_viewer(PathBuf::from(p)),
             Action::Sort(col, desc) => {
                 self.sort = (col, desc);
                 self.sort_entries();
             }
-            Action::Upload(paths) => {
+            Action::Other(Extra::Upload(paths)) => {
                 let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
                 if self.cfg.upload_consent {
                     self.uploader.upload(paths);
@@ -411,14 +418,14 @@ impl App {
                     self.consent = Some(paths);
                 }
             }
-            Action::DeleteUpload(path) => {
+            Action::Other(Extra::DeleteUpload(path)) => {
                 let name = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                 self.status = match upload::delete_upload(&self.cfg.upload_key, &name) {
                     Ok(()) => "Deleted from the server".into(),
                     Err(e) => format!("Delete failed: {e}"),
                 };
             }
-            Action::CopyLink(path) => {
+            Action::Other(Extra::CopyLink(path)) => {
                 let name = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                 match upload::uploaded().get(&name) {
                     Some(id) => {
@@ -429,7 +436,7 @@ impl App {
                 }
             }
             Action::None => {}
-        });
+        }
         let columns_now = self.table.shown_names();
         if columns_now != columns_before {
             self.cfg.replay_columns = columns_now;

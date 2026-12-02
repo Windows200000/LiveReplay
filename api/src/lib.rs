@@ -2,8 +2,10 @@
 //!
 //! Endpoints (JSON unless noted; `K` = needs the uploader's key in [`KEY_HEADER`]):
 //! - `POST /api/battles` K: [`NewBattle`] -> [`BattleInfo`]
-//! - `POST /api/battles/{id}/frames?reset=1&finish=1&damage=N` K: body = battle frames (binary),
-//!   appended (or replacing everything with `reset`) -> [`BattleInfo`]
+//! - `POST /api/battles/{id}/frames?reset=1&finish=1&damage=N&outcome=O&stats=a,b,..` K: body =
+//!   battle frames (binary), appended (or replacing everything with `reset`) -> [`BattleInfo`].
+//!   `damage`, `outcome` and `stats` set the uploader's results ([`BattleInfo::outcome`],
+//!   [`BattleInfo::stats`]; at most [`MAX_STATS`] numbers, each clamped to -1..=[`MAX_STAT_VALUE`])
 //! - `GET /api/battles?player=&page=&group=` -> [`BattleList`] (finished battles, newest first;
 //!   `group`: every upload of one battle)
 //! - `GET /api/battles/{id}` -> [`BattleInfo`]
@@ -194,6 +196,14 @@ pub struct BattleInfo {
     pub live: bool,
     /// Damage dealt by the uploader; -1 = unknown (no battle results yet).
     pub damage: i64,
+    /// The uploader's result: 1 = win, 0 = loss, 2 = draw; None = unknown (no results, or uploaded
+    /// before this field existed).
+    #[serde(default)]
+    pub outcome: Option<u8>,
+    /// The uploader's other result numbers in [`STAT_KEYS`] order; -1 = unknown. Empty (or
+    /// shorter than `STAT_KEYS`) = the rest unknown.
+    #[serde(default)]
+    pub stats: Vec<i64>,
     /// Bytes of battle data.
     pub size: u64,
     pub gen: u32,
@@ -210,6 +220,13 @@ pub struct BattleInfo {
     #[serde(default)]
     pub interrupted: bool,
 }
+
+/// The result numbers after Damage, in the order of [`BattleInfo::stats`] (the same as the
+/// desktop replay list's `ReplayEntry::stats`).
+pub const STAT_KEYS: [&str; 11] = ["Assisted", "Blocked", "Kills", "Spotted", "Shots", "Hits", "Pens", "XP", "Credits", "Received", "Lifetime"];
+/// Most result numbers a battle keeps (`stats=` on the frames upload), and their bounds.
+pub const MAX_STATS: usize = 16;
+pub const MAX_STAT_VALUE: i64 = 10_000_000;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]

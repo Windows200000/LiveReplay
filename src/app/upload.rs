@@ -547,13 +547,15 @@ impl Worker {
                 info.id
             }
         };
-        let version = super::library::summarize(path, Some(&engine.game)).map(|e| e.version).unwrap_or_default();
+        let summary = super::library::summarize(path, Some(&engine.game));
+        let version = summary.as_ref().map(|e| e.version.clone()).unwrap_or_default();
         self.ensure_assets(&engine, &battle.map, &version)?;
-        // The official result; unknown (-1, shown as "-") until the game has the results of a battle
-        // that was left early or interrupted.
-        let damage = super::library::summarize(path, Some(&engine.game)).map(|e| e.damage).filter(|&d| d >= 0).unwrap_or(-1);
-        let flag = if interrupted { "&interrupted=1" } else { "" };
-        post_bytes(&self.cfg.upload_key, &format!("/api/battles/{id}/frames?reset=1&finish=1&damage={damage}{flag}"), &wire::encode_frame(&battle, 0.0))?;
+        let mut q = String::from("reset=1&finish=1");
+        q += &result_query(summary.as_ref());
+        if interrupted {
+            q += "&interrupted=1";
+        }
+        post_bytes(&self.cfg.upload_key, &format!("/api/battles/{id}/frames?{q}"), &wire::encode_frame(&battle, 0.0))?;
         // The original replay file too (kept private on the server, for features that need more of it later).
         if let Ok(raw) = std::fs::read(path) {
             if full_replay(&raw) {
@@ -874,6 +876,22 @@ fn file_name(p: &Path) -> String {
     p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// The uploader's results for the frames upload (`&damage=..&outcome=..&stats=..`). Unknown stays
+/// unknown (-1 / no outcome, shown as "-") until the game has the results of a battle that was left
+/// early or interrupted.
+fn result_query(e: Option<&super::library::ReplayEntry>) -> String {
+    let damage = e.map(|e| e.damage).filter(|&d| d >= 0).unwrap_or(-1);
+    let mut q = format!("&damage={damage}");
+    if let Some(o) = e.and_then(|e| e.outcome) {
+        q += &format!("&outcome={o}");
+    }
+    if let Some(e) = e.filter(|e| e.stats.iter().any(|&v| v >= 0)) {
+        q += "&stats=";
+        q += &e.stats.iter().take(api::MAX_STATS).map(|v| (*v).max(-1).to_string()).collect::<Vec<_>>().join(",");
+    }
+    q
+}
+
 /// The list summary of a replay, or of the battle in progress (no header yet).
 fn entry(engine: &Engine, path: &Path, b: &Battle) -> Option<super::library::ReplayEntry> {
     super::library::summarize(path, Some(&engine.game)).or_else(|| b.live.then(|| super::library::live_entry(path, b, &engine.game)))
@@ -943,5 +961,14 @@ mod resync_tests {
         assert!(resync_matches(&server, &[e("23.11.2026 21:55:00", 900, &fp)]).is_empty());
         assert!(resync_matches(&server, &[e("23.11.2026 21:46:40", -1, &fp)]).is_empty());
         let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn results_in_upload_query() {
+        let e = super::super::library::ReplayEntry { damage: 1200, outcome: Some(1), stats: vec![150, -1, 2], ..Default::default() };
+        assert_eq!(result_query(Some(&e)), "&damage=1200&outcome=1&stats=150,-1,2");
+        let unknown = super::super::library::ReplayEntry { damage: -1, ..Default::default() };
+        assert_eq!(result_query(Some(&unknown)), "&damage=-1");
+        assert_eq!(result_query(None), "&damage=-1");
     }
 }

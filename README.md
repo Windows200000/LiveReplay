@@ -188,8 +188,6 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   mouse while open). Status: done in code.
 - R17 (user): replay list headers never wrap (icon + name + sort arrow + funnel on one line): each column is at least
   as wide as its header. Status: done in code.
-- R18 (user): the website's battle list gets what the desktop list has (filters per column, result columns and
-  colours, column chooser). Status: open (the website list is a separate, simpler page: `web/src/app.rs`).
 - R19 (user): signing in never moves earlier battles automatically (exploit risk); a one-time operator merge
   instead (`POST /api/admin/players/REALM:name/merge`, only for a proven name). With the login on, a battle belongs
   only to the key that uploaded it. Status: done in code.
@@ -206,6 +204,17 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   still only restart by themselves while the app is in the tray and nothing is uploading. Status: done in code.
 
 ### Done
+- R18 (user): the website's battle list has what the desktop list has. Both use one shared table,
+  `src/viewer/battle_table.rs`: the same columns with flat vector icons, cell text ("-" for unknown), sorting, win/loss/draw
+  row colours, per-column filters (value lists, date calendar, number ranges), the column chooser, headers on one line
+  and the right-click filter/sort menu. Only each side's own menu actions are separate: upload, delete, open on the
+  desktop (`src/app/table.rs`), open and copy link on the website. On the website the names column is "Uploaders", a
+  click opens the battle, and the column choice is kept in the browser's local storage. The server now keeps the
+  uploader's result and every result number (`outcome`, `stats` in `BattleInfo`; `&outcome=&stats=` on the finishing
+  upload, at most 16 numbers, each -1..10,000,000). The app sends them with every finished replay. Battles uploaded
+  before this show "-". Limitation: the server still sends the list in pages of 50 (newest first), so filters and
+  sorting only apply to the page that is loaded. Checked on a local server with seeded battles: colours, Result filter,
+  sorting, column chooser saved across reloads, click opens the battle.
 - R9 (research for R2/R8): decode the game's cached results without learning, from the game's own scripts.
   `res/scripts/common/battle_results/*` in `scripts.pkg` define the field lists (name, type, default, packer,
   aggFunc, entry type) per game mode, and every packed list starts with a CRC32 of its layout (`DictPacker.checksum`).
