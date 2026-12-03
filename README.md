@@ -161,19 +161,23 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   that mask. For the Prokhorovka Skirmishes the server's mask is Encounter's, and with it the game itself hides the
   west village (it exists only in Onslaught); every other building there is drawn (checked against the Onslaught
   minimap). If something is still missing: where on the map (screenshot) and in which battle.
-- R29 (user): a building is still missing at https://wot.arne.my/b/nd8x28uaya?t=0.0&v=3d&cam=104.6,21.1,1.568,0.776,17.
-  Status: fixed, waiting for the user to check. The website had no 3D scene for that battle's map objects (uploaded
-  before scenes were keyed by them) and showed an old one; the app now brings every uploaded battle up to date in the
-  background (roster for the win rates, current 3D data), and re-sends 3D data whenever what it builds changed. In
-  the game data (and the game's own minimap) the empty fenced yard right of the crossroads has no house.
+- R33 (user): the camera jumped when a second finger was added while dragging (Samsung Internet, 3D and 2D): what
+  was under the first finger jumped to the second. Status: fixed again, waiting for the user to check. The views
+  moved with egui's single pointer, which the browser can hand from one finger to another; gestures now follow
+  every finger by its id and only count fingers that were down in both frames, so adding or lifting a finger moves
+  nothing (checked with simulated touches, including a browser listing the new finger first).
+- R39 (user): in DuckDuckGo on phones the page scrolled while moving the 3D view or the battle list. Status: fixed
+  again, waiting for the user to check. Stopping the touches' default wasn't enough; now the page can't scroll at
+  all while a finger is on the viewer (it keeps its scroll position; the swipe strip works as before).
 - R35 (user): render the video again, with greenery on, but greenery hidden for the shell shot that follows (and
   maybe at another spot). Status: waiting: only when the user says so (they use the PC over remote desktop, which
   changes the monitor).
 
 ### Done
-- R33 (user): the camera jumped when a second finger was added while dragging. Touch gestures now ignore movement
-  in the frames where the number of fingers changes (positions jump then), and after a two-finger gesture one
-  remaining finger doesn't pan until all are lifted.
+- R29 (user): a building seemed missing at https://wot.arne.my/b/nd8x28uaya?t=0.0&v=3d&cam=104.6,21.1,1.568,0.776,17.
+  The website had no 3D scene for that battle's map objects and showed an old one; the app now brings every
+  uploaded battle up to date in the background. In the game data (and the game's own minimap) the empty fenced yard
+  right of the crossroads has no house. Accepted by the user.
 - R34 (user): trees and bushes are off by default; the display option is called "Greenery" (a new setting, so
   everyone starts with it off).
 - R36 (user): houses can be destroyed completely, not only damaged. The game only reports the part a shot or a tank
@@ -186,8 +190,6 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
 - R38 (user): a tank drove through a house that still stood
   (https://wot.arne.my/b/jvamf3kcqx?t=169.0&v=3d&cam=10.2,25.9,1.489,0.686,68): the same as R36 (its four walls and
   one roof piece were broken, the other three roof pieces stayed); now the whole house falls.
-- R39 (user): in DuckDuckGo on phones the page scrolled while moving the 3D view or the battle list. The page now
-  stops the browser's own scrolling for touches on the viewer itself (some browsers ignore `touch-action`).
 - R40 (user): trees at https://wot.arne.my/b/fne8rv6dpv?t=111.6&v=3d&cam=204.5,-353.9,-0.752,0.342,65 (Glacier) go
   to the ground in the game. Their files were read wrongly: an index list ran on into the next vertex data (small
   positive numbers look like indices), so most spruce / pine leaf geometry was missed (e.g. a 24 m spruce came out

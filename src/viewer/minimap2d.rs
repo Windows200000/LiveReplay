@@ -314,7 +314,7 @@ impl BattleView for Minimap2D {
         if g.touch && g.zoom != 1.0 && g.zoom > 0.0 {
             let before = full(self.zoom, self.center);
             let z = (self.zoom * g.zoom).clamp(1.0, 10.0);
-            if let Some(ptr) = ui.input(|i| i.multi_touch()).map(|m| m.center_pos) {
+            if let Some(ptr) = g.center {
                 let u = (ptr - before.min) / before.width();
                 let min = ptr - u * (side * z);
                 self.center = (rect.center() - min) / (side * z);

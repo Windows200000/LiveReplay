@@ -24,6 +24,8 @@
             justify-content: center; gap: 10px; background: #141518; color: #8a8f98; font: 12px system-ui, sans-serif;
             border-top: 1px solid #2a2d33; user-select: none; -webkit-user-select: none; touch-action: pan-y; }
     #grip span { display: block; width: 44px; height: 4px; border-radius: 2px; background: #4a4f58; }
+    /* A finger on the viewer (main.js): the page doesn't scroll. */
+    html.lock, html.lock body { overflow: hidden; overscroll-behavior: none; touch-action: none; }
   }
 </style>
 </head>
