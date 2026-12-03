@@ -153,10 +153,6 @@ What's planned, what's done, and the project rules. Kept up to date with every c
 ### Open
 
 Every request gets the next number (R1, R2, ...), stays here until done, then moves to Done with its number.
-- R23 (user, for another day): better mobile website: a way to scroll down a little without doing anything else, so
-  mobile browsers hide their address bar, and back up to show it again; in portrait, rearrange for a bigger viewer with
-  the team lists below; on lower resolutions the start page uses only half the window for the battle list: put things
-  next to each other to fill the empty space. Status: open (not started).
 - R25 (user): buildings still missing in 3D on Prokhorovka (Skirmish / Encounter battles, e.g. KR-1 13.11.2026
   21:14:08 and the others 09.-22.11.2026); find why (general fix, all maps). Status: general fix done, waiting for
   the user: which objects exist was decided from the game mode id (bit N = mode N), but the bits are per map
@@ -167,6 +163,11 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   minimap). If something is still missing: where on the map (screenshot) and in which battle.
 
 ### Done
+- R23 (user): better mobile website: on touch screens a strip at the bottom ("swipe up: more room · down: address
+  bar") scrolls the page a little, so mobile browsers hide their address bar, and back to show it; the viewer always
+  fills what is visible. In portrait (app and website, shared viewer) the team lists go below the map in two columns,
+  so the map gets the full width. On wide but low windows the start page puts the live battles next to the battle list
+  instead of above it; on narrow screens the top bar wraps its links under the title.
 - R28 (user): battle analysis from the user's own
   [wot-replay-winrate-analyzer](https://github.com/Windows200000/wot-replay-winrate-analyzer) (win rate of every tank
   the team played, for the battles a chosen player was in), improved in speed and in what it shows. Works on the

@@ -768,108 +768,48 @@ impl WebApp {
         let columns_before = self.table.shown_names();
         egui::Panel::top("web_top").show(ui, |ui| {
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            let mut links = |ui: &mut egui::Ui| {
+                // Each link whole on one row (a link wrapped over two rows takes clicks on both).
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                if ui.selectable_label(self.analysis.open, "Win rates").on_hover_text("Win rate of every tank a player's team played, per teammate, enemy tank and map (default: the last 2 weeks of Skirmishes)").clicked() {
+                    self.analysis.open = !self.analysis.open;
+                }
+                ui.add_space(8.0);
+                ui.hyperlink_to("Privacy", "/privacy");
+                ui.hyperlink_to("Licences", "/licences");
+                ui.add_space(8.0);
+                ui.hyperlink_to(RichText::new("Download the app").strong(), "https://github.com/Windows200000/LiveReplay/releases/latest")
+                    .on_hover_text("LiveReplay for Windows, Linux and macOS: watch your replays and share your battles live");
+            };
+            // Narrow screens (phones): the links on a row of their own, without the tagline.
+            if ui.available_width() < 720.0 {
                 ui.heading(RichText::new("LiveReplay").strong());
-                ui.label(RichText::new("World of Tanks battles on the minimap").color(Color32::from_gray(150)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.selectable_label(self.analysis.open, "Win rates").on_hover_text("Win rate of every tank a player's team played, per teammate, enemy tank and map (default: the last 2 weeks of Skirmishes)").clicked() {
-                        self.analysis.open = !self.analysis.open;
-                    }
-                    ui.add_space(8.0);
-                    ui.hyperlink_to("Privacy", "/privacy");
-                    ui.hyperlink_to("Licences", "/licences");
-                    ui.add_space(8.0);
-                    ui.hyperlink_to(RichText::new("Download the app").strong(), "https://github.com/Windows200000/LiveReplay/releases/latest")
-                        .on_hover_text("LiveReplay for Windows, Linux and macOS: watch your replays and share your battles live");
+                ui.horizontal_wrapped(|ui| links(ui));
+            } else {
+                ui.horizontal(|ui| {
+                    ui.heading(RichText::new("LiveReplay").strong());
+                    ui.label(RichText::new("World of Tanks battles on the minimap").color(Color32::from_gray(150)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| links(ui));
                 });
-            });
+            }
             ui.add_space(6.0);
         });
+        // Wide but short windows (laptops, phones held sideways): the live part beside the battle
+        // list instead of above it, so the list gets the full height.
+        let screen = ui.ctx().content_rect();
+        let side = screen.width() >= 900.0 && screen.width() > screen.height() * 1.4 && screen.height() < 1000.0;
+        if side {
+            egui::Panel::left("live_side").resizable(true).default_size((screen.width() * 0.28).clamp(300.0, 460.0)).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("live_part").auto_shrink([false, false]).show(ui, |ui| self.live_part(ui, &mut open, signed_in));
+            });
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             // The live part scrolls on its own (usually short); the battle list below fills the rest
             // and scrolls inside the table, so its header with the column names stays in view.
-            let live_h = (ui.available_height() * 0.4).max(120.0);
-            egui::ScrollArea::vertical().id_salt("live_part").max_height(live_h).auto_shrink([false, true]).show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.label(RichText::new("Live battles").size(17.0).strong());
-                ui.horizontal_wrapped(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.code_input).hint_text("Viewing code from a player").desired_width(200.0));
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.button("Add").clicked() || enter) && !self.code_input.trim().is_empty() {
-                        let c = normalize_code(&self.code_input);
-                        if !self.codes.contains(&c) {
-                            self.codes.push(c);
-                        }
-                        self.code_input.clear();
-                        // Only codes the server knows are kept (checked on the next refresh).
-                        self.code_msg = "Checking code...".into();
-                        self.save_codes();
-                        self.next_live = 0.0;
-                    }
-                    for c in self.codes.clone() {
-                        let name = self.code_names.get(&c).cloned().unwrap_or_default();
-                        let label = if name.is_empty() { pretty_code(&c) } else { format!("{name} ({})", pretty_code(&c)) };
-                        if ui.button(format!("{label}  \u{1F5D9}")).on_hover_text("Forget this code").clicked() {
-                            self.codes.retain(|x| *x != c);
-                            self.save_codes();
-                        }
-                    }
-                });
-                if let Some(w) = self.wg.clone().filter(|w| w.enabled) {
-                    ui.horizontal_wrapped(|ui| {
-                        if w.player.is_empty() {
-                            egui::ComboBox::from_id_salt("wg_realm").width(70.0).selected_text(self.wg_realm.clone()).show_ui(ui, |ui| {
-                                for r in ["EU", "NA", "ASIA"] {
-                                    ui.selectable_value(&mut self.wg_realm, r.to_string(), r);
-                                }
-                            });
-                            if ui.button("Sign in with Wargaming").on_hover_text("Watch your own live battles and those of your teammates in the same battle, without a code. The login happens on Wargaming's site.").clicked() {
-                                if let Some(w) = web_sys::window() {
-                                    let _ = w.location().set_href(&format!("/api/auth/wg/web?realm={}", self.wg_realm));
-                                }
-                            }
-                        } else {
-                            let (realm, name) = w.player.split_once(':').unwrap_or(("", &w.player));
-                            ui.label(RichText::new(format!("Signed in with Wargaming: {name} ({realm})")).color(Color32::from_rgb(140, 220, 140)))
-                                .on_hover_text("Your live battles and your teammates' live uploads of the same battle are shown below");
-                            if ui.small_button("Sign out").clicked() {
-                                let ctx = ui.ctx().clone();
-                                let tx = self.tx.clone();
-                                wasm_bindgen_futures::spawn_local(async move {
-                                    let _ = fetch::request_async("DELETE", "/api/auth/session", "").await;
-                                    if let Some(st) = storage() {
-                                        let _ = st.remove_item(fetch::SESSION_KEY);
-                                    }
-                                    let _ = tx.send(Ev::Session(Ok(WebSession { enabled: true, ..Default::default() })));
-                                    ctx.request_repaint();
-                                });
-                            }
-                        }
-                    });
-                }
-                if !self.code_names.is_empty() || self.codes.is_empty() {
-                    self.code_msg.clear();
-                }
-                if !self.code_msg.is_empty() {
-                    ui.label(RichText::new(&self.code_msg).color(Color32::from_gray(150)));
-                }
-                if self.live.is_empty() {
-                    let hint = if self.codes.is_empty() && signed_in {
-                        "You and your teammates are not in a battle uploaded live right now."
-                    } else if self.codes.is_empty() {
-                        "To watch someone's battles while they play, ask them for a viewing code (LiveReplay app > Settings)."
-                    } else {
-                        "None of your players is in a battle right now."
-                    };
-                    ui.label(RichText::new(hint).color(Color32::from_gray(150)));
-                }
-                for b in &self.live {
-                    let text = format!("LIVE   {}   {}   {}   {}", names(b), b.tank, b.map_display, b.mode);
-                    if ui.add(egui::Button::new(RichText::new(text).color(Color32::from_rgb(255, 120, 110)))).clicked() {
-                        open = Some(b.id.clone());
-                    }
-                }
-            });
+            if !side {
+                let live_h = (ui.available_height() * 0.4).max(120.0);
+                egui::ScrollArea::vertical().id_salt("live_part").max_height(live_h).auto_shrink([false, true]).show(ui, |ui| self.live_part(ui, &mut open, signed_in));
+            }
             {
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
@@ -980,6 +920,89 @@ impl WebApp {
         if (changed.player || changed.days) && !self.analysis.player.trim().is_empty() {
             self.analysis_want = Some((self.analysis.player.trim().to_string(), self.analysis.days));
         }
+    }
+
+    /// Live battles: viewing codes, the Wargaming sign-in, and the live battles to open.
+    fn live_part(&mut self, ui: &mut egui::Ui, open: &mut Option<String>, signed_in: bool) {
+            ui.add_space(4.0);
+            ui.label(RichText::new("Live battles").size(17.0).strong());
+            ui.horizontal_wrapped(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.code_input).hint_text("Viewing code from a player").desired_width(200.0));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui.button("Add").clicked() || enter) && !self.code_input.trim().is_empty() {
+                    let c = normalize_code(&self.code_input);
+                    if !self.codes.contains(&c) {
+                        self.codes.push(c);
+                    }
+                    self.code_input.clear();
+                    // Only codes the server knows are kept (checked on the next refresh).
+                    self.code_msg = "Checking code...".into();
+                    self.save_codes();
+                    self.next_live = 0.0;
+                }
+                for c in self.codes.clone() {
+                    let name = self.code_names.get(&c).cloned().unwrap_or_default();
+                    let label = if name.is_empty() { pretty_code(&c) } else { format!("{name} ({})", pretty_code(&c)) };
+                    if ui.button(format!("{label}  \u{1F5D9}")).on_hover_text("Forget this code").clicked() {
+                        self.codes.retain(|x| *x != c);
+                        self.save_codes();
+                    }
+                }
+            });
+            if let Some(w) = self.wg.clone().filter(|w| w.enabled) {
+                ui.horizontal_wrapped(|ui| {
+                    if w.player.is_empty() {
+                        egui::ComboBox::from_id_salt("wg_realm").width(70.0).selected_text(self.wg_realm.clone()).show_ui(ui, |ui| {
+                            for r in ["EU", "NA", "ASIA"] {
+                                ui.selectable_value(&mut self.wg_realm, r.to_string(), r);
+                            }
+                        });
+                        if ui.button("Sign in with Wargaming").on_hover_text("Watch your own live battles and those of your teammates in the same battle, without a code. The login happens on Wargaming's site.").clicked() {
+                            if let Some(w) = web_sys::window() {
+                                let _ = w.location().set_href(&format!("/api/auth/wg/web?realm={}", self.wg_realm));
+                            }
+                        }
+                    } else {
+                        let (realm, name) = w.player.split_once(':').unwrap_or(("", &w.player));
+                        ui.label(RichText::new(format!("Signed in with Wargaming: {name} ({realm})")).color(Color32::from_rgb(140, 220, 140)))
+                            .on_hover_text("Your live battles and your teammates' live uploads of the same battle are shown below");
+                        if ui.small_button("Sign out").clicked() {
+                            let ctx = ui.ctx().clone();
+                            let tx = self.tx.clone();
+                            wasm_bindgen_futures::spawn_local(async move {
+                                let _ = fetch::request_async("DELETE", "/api/auth/session", "").await;
+                                if let Some(st) = storage() {
+                                    let _ = st.remove_item(fetch::SESSION_KEY);
+                                }
+                                let _ = tx.send(Ev::Session(Ok(WebSession { enabled: true, ..Default::default() })));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                });
+            }
+            if !self.code_names.is_empty() || self.codes.is_empty() {
+                self.code_msg.clear();
+            }
+            if !self.code_msg.is_empty() {
+                ui.label(RichText::new(&self.code_msg).color(Color32::from_gray(150)));
+            }
+            if self.live.is_empty() {
+                let hint = if self.codes.is_empty() && signed_in {
+                    "You and your teammates are not in a battle uploaded live right now."
+                } else if self.codes.is_empty() {
+                    "To watch someone's battles while they play, ask them for a viewing code (LiveReplay app > Settings)."
+                } else {
+                    "None of your players is in a battle right now."
+                };
+                ui.label(RichText::new(hint).color(Color32::from_gray(150)));
+            }
+            for b in &self.live {
+                let text = format!("LIVE   {}   {}   {}   {}", names(b), b.tank, b.map_display, b.mode);
+                if ui.add(egui::Button::new(RichText::new(text).color(Color32::from_rgb(255, 120, 110)))).clicked() {
+                    *open = Some(b.id.clone());
+                }
+            }
     }
 
     fn viewer_page(&mut self, ui: &mut egui::Ui) {

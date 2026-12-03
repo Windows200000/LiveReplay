@@ -1073,17 +1073,11 @@ impl ReplayViewer {
         let mut list_click: Option<i32> = None;
         let mut list_hover: Option<i32> = None;
         let map_hover = self.map_hover;
-        for allies in [true, false] {
-            let id = if allies { "allies" } else { "enemies" };
-            if allies { egui::Panel::left(id) } else { egui::Panel::right(id) }
-                .resizable(true)
-                .default_size(210.0)
-                // Small windows: the lists give way to the map (long names get cut with "…").
-                .max_size((ctx.content_rect().width() * 0.25).max(120.0))
-                .show(ui, |ui| {
+        let pinned = self.pinned;
+        let mut team_list = |ui: &mut egui::Ui, allies: bool| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                     ui.label(RichText::new(if allies { "Allies" } else { "Enemies" }).strong().color(team_color(allies)));
-                    egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt(("team_list", allies)).auto_shrink([false, false]).show(ui, |ui| {
                         let mut rows: Vec<_> = battle.vehicles.values().filter(|v| (v.team == battle.recorder_team) == allies).collect();
                         // Like the in-game panels: alive first, then by class, then tier.
                         rows.sort_by_key(|v| (v.death_time.map(|d| d <= t).unwrap_or(false), class_order(v.class), std::cmp::Reverse(v.tier), v.name.to_lowercase()));
@@ -1091,7 +1085,7 @@ impl ReplayViewer {
                             let dead = v.death_time.map(|d| d <= t).unwrap_or(false);
                             let hp = scene::health_at(v, t);
                             let color = if dead { Color32::GRAY } else { team_color(allies) };
-                            let selected = self.pinned == Some(v.id);
+                            let selected = pinned == Some(v.id);
                             let label = format!(
                                 "{} {}  {}",
                                 v.class.map(|c| c.short()).unwrap_or("?"),
@@ -1125,7 +1119,31 @@ impl ReplayViewer {
                             }
                         }
                     });
+        };
+        // Portrait (phones held upright): the map takes the width, the team lists go below it, side
+        // by side. Otherwise allies left and enemies right, like the in-game ear panels.
+        let screen = ctx.content_rect();
+        if screen.height() > screen.width() * 1.15 {
+            egui::Panel::bottom("teams")
+                .resizable(true)
+                .default_size(screen.height() * 0.3)
+                .max_size(screen.height() * 0.55)
+                .show(ui, |ui| {
+                    ui.columns(2, |cols| {
+                        team_list(&mut cols[0], true);
+                        team_list(&mut cols[1], false);
+                    });
                 });
+        } else {
+            for allies in [true, false] {
+                let id = if allies { "allies" } else { "enemies" };
+                if allies { egui::Panel::left(id) } else { egui::Panel::right(id) }
+                    .resizable(true)
+                    .default_size(210.0)
+                    // Small windows: the lists give way to the map (long names get cut with "…").
+                    .max_size((screen.width() * 0.25).max(120.0))
+                    .show(ui, |ui| team_list(ui, allies));
+            }
         }
         if let Some(id) = list_click {
             self.pinned = if self.pinned == Some(id) { None } else { Some(id) };
