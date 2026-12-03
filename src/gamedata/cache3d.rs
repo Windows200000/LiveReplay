@@ -16,7 +16,27 @@ use super::GameData;
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Version of the cached (and uploaded) 3D data; bumped whenever what is built changes.
-pub const FORMAT: u32 = 24;
+pub const FORMAT: u32 = 25;
+
+/// Building parts that fall with another one, from their names in `destructibles.xml`: the first
+/// number after the material is the part's id, any further numbers are the ids of the parts it
+/// carries ("n_wood0_1_5": wall 1 carries roof piece 5, "n_wood1_5"). The game only reports the
+/// part a shot or a tank broke; the client brings the carried parts down with it.
+/// Returns (carrier, carried) as part numbers (index in `parts` + 1).
+pub fn part_links(parts: &[String]) -> Vec<(u32, u32)> {
+    let ids: Vec<Vec<u32>> = parts.iter().map(|n| n.split('_').skip(1).filter_map(|t| t.parse().ok()).collect()).collect();
+    let index_of = |id: u32| ids.iter().position(|v| v.first() == Some(&id));
+    let mut out = Vec::new();
+    for (k, v) in ids.iter().enumerate() {
+        for &child in v.iter().skip(1) {
+            if let Some(c) = index_of(child).filter(|&c| c != k) {
+                out.push((k as u32 + 1, c as u32 + 1));
+            }
+        }
+    }
+    out
+}
+
 /// Keep every 4th height sample: 65 samples / 100 m -> 17 samples (6.25 m spacing).
 const TERRAIN_STEP: usize = 4;
 
@@ -534,6 +554,7 @@ impl Cache3D {
         // Instance -> the destructible objects it is part of; destructible models -> their parts.
         let destr_models = gd.destructible_parts();
         let mut destr_of: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut linked: std::collections::HashSet<u32> = std::collections::HashSet::new();
         for (key, parts) in &space.destructibles {
             for p in parts {
                 if let super::space::DestructiblePart::Instance(i) = p {
@@ -620,6 +641,15 @@ impl Cache3D {
                         scene.destructibles.push([k, first + t0 as u32 * 3, (t1 - t0) as u32 * 3, part as u32]);
                     }
                     t0 = t1;
+                }
+                // Parts that fall with another one (once per object; its pieces share the parts list).
+                let parts = path.as_ref().and_then(|p| destr_models.get(&p.trim_end_matches(".primitives").to_lowercase()));
+                for &k in keys {
+                    if linked.insert(k) {
+                        for (parent, child) in part_links(parts.map_or(&[][..], Vec::as_slice)) {
+                            scene.destructibles.push([k, parent, 0, crate::replay::battle::PART_LINK | child]);
+                        }
+                    }
                 }
             }
             let collapse_rubble = tagged && keys.is_none();
@@ -1236,4 +1266,27 @@ fn build_terrain(gd: &GameData, map: &str) -> Option<Terrain> {
         h,
         heights,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::part_links;
+    use crate::replay::battle::{destructible_visible, Destroyed, DestroyedKind, PART_LINK};
+
+    #[test]
+    fn carried_parts_fall() {
+        let names: Vec<String> = ["n_wood0_1_5", "n_wood0_2_6", "n_wood1_5", "n_wood1_6", "n_stone_7"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(part_links(&names), vec![(1, 3), (2, 4)]);
+        // A chain: 1 carries 2, 2 carries 3.
+        let chain: Vec<String> = ["n_stone0_1_2", "n_stone0_2_3", "n_stone0_3"].iter().map(|s| s.to_string()).collect();
+        let key = 7;
+        let mut ranges: Vec<[u32; 4]> = (1..=3).map(|p| [key, 100 * p, 30, p]).collect();
+        ranges.extend(part_links(&chain).into_iter().map(|(a, b)| [key, a, 0, PART_LINK | b]));
+        // Part 1 broken (matKind 73 + index 0, flag bit 1).
+        let d = [Destroyed { t: 0.0, key, kind: DestroyedKind::Module, extra: 73 << 1 | 1 }];
+        assert_eq!(&destructible_visible(&d, &ranges)[..3], &[false, false, false]);
+        // Only the top part broken: the others stand.
+        let d = [Destroyed { t: 0.0, key, kind: DestroyedKind::Module, extra: 75 << 1 }];
+        assert_eq!(&destructible_visible(&d, &ranges)[..3], &[true, true, false]);
+    }
 }

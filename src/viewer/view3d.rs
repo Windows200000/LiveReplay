@@ -263,8 +263,13 @@ void main(){
 }"#;
 const MESH_VS: &str = r#"
 layout(location=0) in vec3 a_pos; layout(location=1) in vec3 a_n;
-uniform mat4 u_vp; uniform mat4 u_m; out vec3 v_n;
-void main(){ v_n=mat3(u_m)*a_n; gl_Position=u_vp*u_m*vec4(a_pos,1.0); }"#;
+uniform mat4 u_vp; uniform mat4 u_m; uniform float u_pull; out vec3 v_n;
+void main(){
+  v_n=mat3(u_m)*a_n; vec4 p=u_vp*u_m*vec4(a_pos,1.0);
+  // u_pull: depth as if this many metres closer (same place on screen).
+  if (u_pull > 0.0) { float w=max(p.w-u_pull, 0.05); p.z=(p.z-u_pull)/w*p.w; }
+  gl_Position=p;
+}"#;
 const MESH_FS: &str = r#"
 in vec3 v_n; uniform vec4 u_color; out vec4 o;
 void main(){
@@ -468,6 +473,24 @@ impl Gl {
             let uc = gl.get_uniform_location(p, "u_color");
             gl.enable(glow::BLEND);
             gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            let pull = gl.get_uniform_location(p, "u_pull");
+            // Tanks hidden behind buildings, trees or hills: see-through in their colour (only
+            // where something is in front by more than a little, so the ground at the tracks
+            // stays clear). The normal pass below covers the visible parts.
+            gl.depth_func(glow::GREATER);
+            gl.depth_mask(false);
+            gl.uniform_1_f32(pull.as_ref(), 1.5);
+            for (key, m, c) in &f.meshes {
+                if let Some((vao, n)) = self.meshes.get(key) {
+                    gl.uniform_matrix_4_f32_slice(um.as_ref(), false, m);
+                    gl.uniform_4_f32(uc.as_ref(), c[0], c[1], c[2], c[3] * 0.45);
+                    gl.bind_vertex_array(Some(*vao));
+                    gl.draw_arrays(glow::TRIANGLES, 0, *n);
+                }
+            }
+            gl.uniform_1_f32(pull.as_ref(), 0.0);
+            gl.depth_func(glow::LEQUAL);
+            gl.depth_mask(true);
             for (key, m, c) in &f.meshes {
                 if let Some((vao, n)) = self.meshes.get(key) {
                     gl.uniform_matrix_4_f32_slice(um.as_ref(), false, m);
@@ -911,7 +934,7 @@ impl BattleView for View3D {
         };
 
         // Destroyed map objects and the trees setting: re-upload the object indices when they change.
-        let shown = (input.destroyed.len(), st.trees);
+        let shown = (input.destroyed.len(), st.greenery);
         if !self.obj_indices.is_empty() && self.destroyed_shown != Some(shown) {
             self.destroyed_shown = Some(shown);
             let visible = crate::replay::battle::destructible_visible(input.destroyed, &self.destructibles);
@@ -924,7 +947,7 @@ impl BattleView for View3D {
                     }
                 }
             }
-            if !st.trees {
+            if !st.greenery {
                 let (a, n) = (self.trees[0] as usize, self.trees[1] as usize);
                 if let Some(s) = idx.get_mut(a..a + n) {
                     s.fill(0);

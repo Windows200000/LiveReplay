@@ -119,6 +119,12 @@ pub struct ReplayViewer {
     pub share_base: Option<String>,
     /// When "Copy link" was last pressed (for the "Copied" note).
     copied_at: f64,
+    /// The app can upload this battle: without a link, "Upload battle" takes the place of "Copy link".
+    pub can_upload: bool,
+    /// "Upload battle" was pressed (the app takes it).
+    pub upload_request: bool,
+    /// The upload is under way (the app sets share_base when it is done).
+    pub uploading: bool,
     /// Map menu (right-click) open at this point.
     share_menu: Option<egui::Pos2>,
     /// Open with this tank selected / followed in 3D (share links).
@@ -304,7 +310,7 @@ pub fn toggle_row(ui: &mut egui::Ui, title: &str, vs: &mut super::settings::View
         t(ui, "Shots", &mut vs.show_shots);
         if is3d {
             t(ui, "Textures", &mut vs.textures);
-            t(ui, "Trees", &mut vs.trees);
+            t(ui, "Greenery", &mut vs.greenery);
         } else {
             t(ui, "Grid", &mut vs.show_grid);
         }
@@ -722,6 +728,9 @@ impl ReplayViewer {
             orbit: None,
             share_base: None,
             copied_at: -10.0,
+            can_upload: false,
+            upload_request: false,
+            uploading: false,
             share_menu: None,
             pin: None,
             follow_at_start: None,
@@ -1022,17 +1031,25 @@ impl ReplayViewer {
                 // Link to this moment (time, 2D/3D, selected tank, 3D camera).
                 let now = ui.input(|i| i.time);
                 let link = share.clone();
-                let label = if now - self.copied_at < 2.0 { "Copied" } else { "Copy link" };
-                let b = ui.add_enabled(link.is_some(), egui::Button::new(label));
-                let b = if link.is_some() {
-                    b.on_hover_text("Copy a link to this moment: time, 2D/3D view, selected tank and 3D camera")
+                if link.is_none() && self.can_upload && self.live_follow.is_none() {
+                    // Not on the website yet: upload it from here.
+                    let label = if self.uploading { "Uploading..." } else { "Upload battle" };
+                    if ui.add_enabled(!self.uploading, egui::Button::new(label)).on_hover_text("Upload this battle to wot.arne.my; then \"Copy link\" shares this moment").clicked() {
+                        self.upload_request = true;
+                    }
                 } else {
-                    b.on_disabled_hover_text("This battle is not on the website yet: upload it to get a link (right-click it in the replay list > Upload)")
-                };
-                if b.clicked() {
-                    if let Some(l) = link {
-                        ui.ctx().copy_text(l);
-                        self.copied_at = now;
+                    let label = if now - self.copied_at < 2.0 { "Copied" } else { "Copy link" };
+                    let b = ui.add_enabled(link.is_some(), egui::Button::new(label));
+                    let b = if link.is_some() {
+                        b.on_hover_text("Copy a link to this moment: time, 2D/3D view, selected tank and 3D camera")
+                    } else {
+                        b.on_disabled_hover_text("This battle is not on the website yet: upload it to get a link (right-click it in the replay list > Upload)")
+                    };
+                    if b.clicked() {
+                        if let Some(l) = link {
+                            ui.ctx().copy_text(l);
+                            self.copied_at = now;
+                        }
                     }
                 }
                 if now - self.copied_at < 2.0 {

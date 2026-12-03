@@ -166,8 +166,36 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   before scenes were keyed by them) and showed an old one; the app now brings every uploaded battle up to date in the
   background (roster for the win rates, current 3D data), and re-sends 3D data whenever what it builds changed. In
   the game data (and the game's own minimap) the empty fenced yard right of the crossroads has no house.
+- R35 (user): render the video again, with greenery on, but greenery hidden for the shell shot that follows (and
+  maybe at another spot). Status: waiting: only when the user says so (they use the PC over remote desktop, which
+  changes the monitor).
 
 ### Done
+- R33 (user): the camera jumped when a second finger was added while dragging. Touch gestures now ignore movement
+  in the frames where the number of fingers changes (positions jump then), and after a two-finger gesture one
+  remaining finger doesn't pan until all are lifted.
+- R34 (user): trees and bushes are off by default; the display option is called "Greenery" (a new setting, so
+  everyone starts with it off).
+- R36 (user): houses can be destroyed completely, not only damaged. The game only reports the part a shot or a tank
+  broke; parts carried by it fall with it on the client. `destructibles.xml` names say which: "n_wood0_1_5" is part 1
+  and carries part 5 ("n_wood1_5"), chains included (30 buildings use this, e.g. Prokhorovka's village houses: walls
+  carry the roof pieces). These links are now in the 3D data, so a house whose walls break goes down completely
+  (checked: Contriver 17.11.2026, house at 16,36: intact at 2:20, rubble at 2:52).
+- R37 (user): "Upload battle" in the viewer where the greyed-out "Copy link" was (app, replays not yet on the
+  website); once uploaded it turns into "Copy link".
+- R38 (user): a tank drove through a house that still stood
+  (https://wot.arne.my/b/jvamf3kcqx?t=169.0&v=3d&cam=10.2,25.9,1.489,0.686,68): the same as R36 (its four walls and
+  one roof piece were broken, the other three roof pieces stayed); now the whole house falls.
+- R39 (user): in DuckDuckGo on phones the page scrolled while moving the 3D view or the battle list. The page now
+  stops the browser's own scrolling for touches on the viewer itself (some browsers ignore `touch-action`).
+- R40 (user): trees at https://wot.arne.my/b/fne8rv6dpv?t=111.6&v=3d&cam=204.5,-353.9,-0.752,0.342,65 (Glacier) go
+  to the ground in the game. Their files were read wrongly: an index list ran on into the next vertex data (small
+  positive numbers look like indices), so most spruce / pine leaf geometry was missed (e.g. a 24 m spruce came out
+  1 m tall). Index lists now start at vertex 0 and end where a number jumps far above the highest so far; spruces
+  now have their full crowns. The "rocks" driven through at 2:27 are frosted dwarf pines and dry bushes (1-2.5 m
+  tall, ~3 m wide; there are no rock objects on that path), hidden now with Greenery off.
+- R41 (user): tanks always show through buildings, trees and hills: where something hides a tank, it is drawn
+  see-through in its colour.
 - R30 (user): trees and bushes much more accurate (shape and size, e.g. from the trees' collision data in the game
   files, if the client has it). The client has no separate collision shape for trees; each tree is now shaped from
   its own SpeedTree geometry (`gamedata/srt.rs`): rings of radii in 8 directions from the ground to the top (90th

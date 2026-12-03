@@ -29,8 +29,8 @@ pub struct ViewSettings {
     pub map_brightness: f32,
     /// 3D: textured ground and buildings; off = plain grey (water faint blue).
     pub textures: bool,
-    /// 3D: trees and bushes.
-    pub trees: bool,
+    /// 3D: trees and bushes ("Greenery"; off by default: they hide tanks).
+    pub greenery: bool,
 }
 
 impl Default for ViewSettings {
@@ -48,7 +48,7 @@ impl Default for ViewSettings {
             marker_scale: 1.0,
             map_brightness: 0.85,
             textures: true,
-            trees: true,
+            greenery: false,
         }
     }
 }

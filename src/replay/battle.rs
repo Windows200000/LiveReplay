@@ -208,6 +208,10 @@ pub struct Destroyed {
 /// this + the part's index in `destructibles.xml` (seen: 73.. on every map checked).
 const FIRST_PART_MATKIND: u8 = 73;
 
+/// Marks an entry of `MapScene::destructibles` as a link (no triangles): when part `[1]` of
+/// object `[0]` breaks, part `[3] & !PART_LINK` falls with it.
+pub const PART_LINK: u32 = 0x4000_0000;
+
 impl Destroyed {
     /// For a building part: its index in the object's parts list.
     pub fn part_index(&self) -> Option<usize> {
@@ -231,9 +235,26 @@ pub fn destructible_visible(destroyed: &[Destroyed], ranges: &[[u32; 4]]) -> Vec
             None => {}
         }
     }
+    // Parts carried by broken ones fall too (links: [key, carrier, 0, PART_LINK | carried]),
+    // also down a chain.
+    let links: Vec<(u32, u32, u32)> = ranges.iter().filter(|r| r[3] & PART_LINK != 0).map(|r| (r[0], r[1], r[3] & !PART_LINK)).collect();
+    loop {
+        let before = parts.len();
+        for &(key, carrier, carried) in &links {
+            if parts.contains(&(key, carrier)) {
+                parts.insert((key, carried));
+            }
+        }
+        if parts.len() == before {
+            break;
+        }
+    }
     ranges
         .iter()
         .map(|&[key, _, _, part]| {
+            if part & PART_LINK != 0 {
+                return true;
+            }
             let rubble = part & 0x8000 != 0;
             let k = part & 0x7fff;
             let broken = whole.contains(&key) || (k > 0 && parts.contains(&(key, k)));

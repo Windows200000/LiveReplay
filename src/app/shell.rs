@@ -50,6 +50,9 @@ pub struct App {
     gate: Gate,
     /// The open replay's web link, looked up on the server (it wasn't in this PC's upload list).
     share_rx: Option<mpsc::Receiver<String>>,
+    /// The open replay's file (for "Upload battle" in the viewer) and when that upload was asked for.
+    viewer_file: Option<PathBuf>,
+    viewer_upload_at: f64,
     /// The open-source licences window is open.
     licences_open: bool,
     /// The stats card's icons for the replay list's columns (from the game files, loaded once).
@@ -152,6 +155,8 @@ impl Default for App {
             // Every start until this PC's player name is proven with Wargaming.
             gate: Gate::start(cfg.upload_key.clone()),
             share_rx: None,
+            viewer_file: None,
+            viewer_upload_at: 0.0,
             licences_open: false,
             list_icons: Default::default(),
             list_icons_rx: {
@@ -241,9 +246,12 @@ impl App {
     pub fn open_viewer(&mut self, path: PathBuf) {
         self.engine_from_viewer();
         let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        let path_for_upload = path.clone();
         let mut v = ReplayViewer::open(path, self.engine.clone(), self.cfg.game_dir.clone());
         // Uploaded replays can be shared ("Copy link" below the map, or right-click the map).
         v.share_base = upload::uploaded().get(&name).map(|id| upload::battle_link(id));
+        v.can_upload = true;
+        self.viewer_file = Some(path_for_upload.clone());
         if v.share_base.is_none() {
             // Maybe on the server anyway (uploaded live, or from another install): look it up.
             if let Some(e) = self.entries.iter().find(|e| std::path::Path::new(&e.path).file_name().map(|f| f.to_string_lossy().into_owned()) == Some(name.clone())).cloned() {
@@ -1476,6 +1484,31 @@ impl eframe::App for App {
                 });
             });
             viewer.ui(ui);
+            // "Upload battle" in the viewer: like right-click > Upload in the list; the link
+            // appears once the server has it.
+            let now = ctx.input(|i| i.time);
+            if std::mem::take(&mut viewer.upload_request) {
+                if let Some(p) = &self.viewer_file {
+                    if self.cfg.upload_consent {
+                        self.uploader.upload(vec![p.clone()]);
+                    } else {
+                        self.consent = Some(vec![p.clone()]);
+                    }
+                    viewer.uploading = true;
+                    self.viewer_upload_at = now;
+                }
+            }
+            if viewer.uploading {
+                let name = self.viewer_file.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                if let Some(id) = upload::uploaded().get(&name) {
+                    viewer.share_base = Some(upload::battle_link(id));
+                    viewer.uploading = false;
+                } else if (self.consent.is_none() && !self.cfg.upload_consent) || (self.consent.is_none() && now - self.viewer_upload_at > 3.0 && self.uploader.status.lock().unwrap().queued == 0) {
+                    // Declined, or the upload failed (the reason is in the list's status line).
+                    viewer.uploading = false;
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(700));
+            }
             if self.engine.is_none() {
                 self.engine = viewer.engine.clone();
             }
@@ -1484,6 +1517,7 @@ impl eframe::App for App {
                 // The viewer may have changed the UI scale.
                 self.ui_scale = crate::viewer::settings::ViewerSettings::load().ui_scale;
             }
+            self.consent_window(ctx);
             return;
         }
 

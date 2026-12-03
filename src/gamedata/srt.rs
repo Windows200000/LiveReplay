@@ -52,27 +52,39 @@ pub fn parse(d: &[u8]) -> Option<Srt> {
     let mut points = Vec::new();
     let mut o = 0;
     while o + 2 <= d.len() {
+        // An index block starts at vertex 0, and new vertices come in order (an index is never
+        // far above the highest one so far). That also ends the block where the next vertex data
+        // starts, even when it begins with small numbers.
+        if u16_at(o) != 0 {
+            o += 2;
+            continue;
+        }
         let mut e = o;
         let mut top = 0u16;
-        while e + 2 <= d.len() && u16_at(e) < 16384 {
-            top = top.max(u16_at(e));
+        while e + 2 <= d.len() {
+            let v = u16_at(e);
+            if v >= 16384 || v > top.saturating_add(64) {
+                break;
+            }
+            top = top.max(v);
             e += 2;
         }
         let n = (e - o) / 2;
         let verts = top as usize + 1;
-        // An index block: at least ten triangles over fewer vertices than indices.
+        // At least ten triangles over fewer vertices than indices, right after their vertices.
+        let mut found = false;
         if n >= 30 && verts >= 4 && verts <= n {
             for stride in (8..=64).step_by(2) {
                 let Some(vb) = o.checked_sub(verts * stride) else { break };
                 let pos = |v: usize| [0, 1, 2].map(|k| half(u16_at(vb + v * stride + 2 * k)));
                 if (0..verts).all(|v| inside(pos(v))) {
                     points.extend((0..verts).map(pos));
+                    found = true;
                     break;
                 }
             }
         }
-        o = e.max(o + 4);
-        o += o % 4;
+        o = if found { e } else { o + 2 };
     }
     // Texture names: printable runs ending in ".dds".
     let mut textures = Vec::new();
