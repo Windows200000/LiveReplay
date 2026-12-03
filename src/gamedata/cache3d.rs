@@ -15,7 +15,7 @@ use super::pkg::Pkg;
 use super::GameData;
 
 #[cfg(not(target_arch = "wasm32"))]
-const FORMAT: u32 = 20;
+const FORMAT: u32 = 21;
 /// Keep every 4th height sample: 65 samples / 100 m -> 17 samples (6.25 m spacing).
 const TERRAIN_STEP: usize = 4;
 
@@ -66,6 +66,8 @@ pub struct MapScene {
     /// index count, part as in `Mesh::tri_part`); one object has an entry per part (and per
     /// rubble). Intact parts are hidden once destroyed in the battle, rubble is shown then.
     pub destructibles: Vec<[u32; 4]>,
+    /// Trees and bushes at the end of `objects`: (first index, index count), for the display setting.
+    pub trees: [u32; 2],
 }
 
 pub const ATLAS_TILE: usize = 256;
@@ -249,6 +251,7 @@ fn encode_scene(sc: &MapScene) -> Vec<u8> {
     }
     put_u32(&mut b, sc.destructibles.len() as u32);
     sc.destructibles.iter().flatten().for_each(|v| put_u32(&mut b, *v));
+    sc.trees.iter().for_each(|v| put_u32(&mut b, *v));
     b
 }
 
@@ -271,7 +274,8 @@ pub fn decode_scene(raw: &[u8]) -> Option<MapScene> {
     let albedo = tex()?;
     let n = r.u32()? as usize;
     let destructibles = (0..n.min(1 << 24)).map(|_| Some([r.u32()?, r.u32()?, r.u32()?, r.u32()?])).collect::<Option<Vec<_>>>()?;
-    Some(MapScene { objects, water, albedo, albedo_extent, atlas, atlas_grid, destructibles })
+    let trees = [r.u32()?, r.u32()?];
+    Some(MapScene { objects, water, albedo, albedo_extent, atlas, atlas_grid, destructibles, trees })
 }
 
 fn inflate(raw: &[u8]) -> Option<Vec<u8>> {
@@ -694,6 +698,7 @@ impl Cache3D {
                 scene.objects.tri_tex.extend(std::iter::repeat(u16::MAX).take(mesh.indices.len() / 3));
             }
         }
+        self.add_trees(gd, &space, visibility, [bx0, bz0, bx1, bz1], &mut scene);
         if !tile_imgs.is_empty() {
             // Square grid just big enough for the textures used.
             let grid = (tile_imgs.len() as f32).sqrt().ceil() as usize;
@@ -714,6 +719,128 @@ impl Cache3D {
             scene.atlas_grid = grid as u32;
         }
         Some(scene)
+    }
+
+    /// Trees and bushes (space.bin `SpTr`) as simple low-poly shapes at the end of `scene.objects`:
+    /// size from the SpeedTree file's bounds, shape and colour from its kind (conifer, broadleaf,
+    /// bush, dry bush, sunflowers). Fallen trees get a destructible range (hidden once fallen).
+    fn add_trees(&self, gd: &GameData, space: &super::space::Space, visibility: u32, bbox: [f32; 4], scene: &mut MapScene) {
+        // Tree index -> the destructible objects it belongs to.
+        let mut destr_of: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (key, parts) in &space.destructibles {
+            for p in parts {
+                if let super::space::DestructiblePart::Tree(i) = p {
+                    destr_of.entry(*i).or_default().push(*key);
+                }
+            }
+        }
+        // .srt path -> local bounds (min, max); SRT header: 16 B version string, u32, then the box.
+        let mut bounds: HashMap<&str, Option<([f32; 3], [f32; 3])>> = HashMap::new();
+        let first_index = scene.objects.indices.len() as u32;
+        for (ti, tree) in space.trees.iter().enumerate() {
+            let m = &tree.transform;
+            if tree.mask & visibility == 0 || m[12] < bbox[0] - 10.0 || m[12] > bbox[2] + 10.0 || m[14] < bbox[1] - 10.0 || m[14] > bbox[3] + 10.0 {
+                continue;
+            }
+            let b = *bounds.entry(tree.path.as_str()).or_insert_with(|| {
+                let d = self.find_file(gd, &tree.path).or_else(|| self.find_file(gd, &tree.path.to_lowercase()))?;
+                let f = |k: usize| d.get(20 + 4 * k..24 + 4 * k).map(|x| f32::from_le_bytes(x.try_into().unwrap()));
+                let (a, b) = ([f(0)?, f(1)?, f(2)?], [f(3)?, f(4)?, f(5)?]);
+                // (Some files have an axis the other way round.)
+                let (mn, mx) = ([0, 1, 2].map(|k| a[k].min(b[k])), [0, 1, 2].map(|k| a[k].max(b[k])));
+                (d.starts_with(b"SRT ") && mx[1] > 0.2 && mx[1] < 80.0 && mn.iter().zip(&mx).all(|(a, b)| b - a < 80.0)).then_some((mn, mx))
+            });
+            let Some((mn, mx)) = b else {
+                if std::env::var_os("LIVEREPLAY_DEBUG_OBJECTS").is_some() {
+                    eprintln!("TREEFAIL {}", tree.path);
+                }
+                continue;
+            };
+            let p = tree.path.to_lowercase();
+            let h = mx[1];
+            let (cx, cz) = ((mn[0] + mx[0]) / 2.0, (mn[2] + mx[2]) / 2.0);
+            let r = ((mx[0] - mn[0]).max(mx[2] - mn[2]) / 2.0 * 0.8).max(0.3);
+            let bush = h < 4.0 || ["shrub", "bush", "sunflower", "reed", "grass"].iter().any(|k| p.contains(k));
+            let conifer = !bush && ["conifer", "pine", "spruce", "fir", "juniper", "cedar"].iter().any(|k| p.contains(k));
+            // Per-tree brightness variation (stable: hash of the index).
+            let v = 0.85 + 0.3 * ((ti as u32).wrapping_mul(2654435761) >> 22) as f32 / 1024.0;
+            let col = |c: [f32; 3], s: f32| c.map(|x| (x * v * s).clamp(0.0, 255.0) as u8);
+            let leaf = if p.contains("dry") || p.contains("dead") {
+                [120.0, 105.0, 60.0]
+            } else if p.contains("sunflower") {
+                [120.0, 125.0, 45.0]
+            } else if conifer {
+                [45.0, 70.0, 40.0]
+            } else {
+                [70.0, 100.0, 45.0]
+            };
+            let bark = [80.0, 62.0, 45.0];
+            let mut pos: Vec<[f32; 3]> = Vec::new();
+            let mut cols: Vec<[u8; 3]> = Vec::new();
+            let mut idx: Vec<u32> = Vec::new();
+            let ring = |n: usize, y: f32, rad: f32, phase: f32| -> Vec<[f32; 3]> {
+                (0..n).map(|i| {
+                    let a = (i as f32 + phase) * std::f32::consts::TAU / n as f32;
+                    [cx + rad * a.cos(), y, cz + rad * a.sin()]
+                }).collect()
+            };
+            // Trunk: a 3-sided prism.
+            if !bush {
+                let tr = (h * 0.02).clamp(0.12, 0.5);
+                let top = h * if conifer { 0.3 } else { 0.45 };
+                let base = pos.len() as u32;
+                for (q, s) in ring(3, 0.0, tr, 0.0).into_iter().zip([0.7, 0.7, 0.7]) {
+                    pos.push(q);
+                    cols.push(col(bark, s));
+                }
+                for q in ring(3, top, tr, 0.0) {
+                    pos.push(q);
+                    cols.push(col(bark, 1.0));
+                }
+                for i in 0..3u32 {
+                    let j = (i + 1) % 3;
+                    idx.extend([base + i, base + j, base + 3 + j, base + i, base + 3 + j, base + 3 + i]);
+                }
+            }
+            // Crown: a cone for conifers, a double pyramid (rough blob) otherwise.
+            let base = pos.len() as u32;
+            if conifer {
+                for q in ring(6, h * 0.2, r, ti as f32 * 0.37) {
+                    pos.push(q);
+                    cols.push(col(leaf, 0.75));
+                }
+                pos.push([cx, h, cz]);
+                cols.push(col(leaf, 1.15));
+                for i in 0..6u32 {
+                    idx.extend([base + 6, base + (i + 1) % 6, base + i]);
+                }
+            } else {
+                let (y0, y1) = if bush { (0.0, h) } else { (h * 0.3, h) };
+                for q in ring(6, y0 + (y1 - y0) * 0.45, r, ti as f32 * 0.37) {
+                    pos.push(q);
+                    cols.push(col(leaf, 0.95));
+                }
+                pos.push([cx, y1, cz]);
+                cols.push(col(leaf, 1.2));
+                pos.push([cx, y0, cz]);
+                cols.push(col(leaf, 0.6));
+                for i in 0..6u32 {
+                    let j = (i + 1) % 6;
+                    idx.extend([base + 6, base + j, base + i, base + 7, base + i, base + j]);
+                }
+            }
+            let vbase = scene.objects.positions.len() as u32;
+            let first = scene.objects.indices.len() as u32;
+            scene.objects.positions.extend(pos.iter().map(|&q| xform(m, q)));
+            scene.objects.colors.extend_from_slice(&cols);
+            scene.objects.indices.extend(idx.iter().map(|i| i + vbase));
+            scene.objects.corner_uv.extend(std::iter::repeat([0.0, 0.0]).take(idx.len()));
+            scene.objects.tri_tex.extend(std::iter::repeat(u16::MAX).take(idx.len() / 3));
+            for &k in destr_of.get(&(ti as u32)).into_iter().flatten() {
+                scene.destructibles.push([k, first, idx.len() as u32, 0]);
+            }
+        }
+        scene.trees = [first_index, scene.objects.indices.len() as u32 - first_index];
     }
 
     /// A map object's intact geometry: primitive groups whose material isn't a `d_` (destroyed)
@@ -888,7 +1015,7 @@ impl Cache3D {
                     if name.ends_with(".pkg") {
                         let hd = name.contains("_hd");
                         if let Ok(p) = Pkg::open(&e.path()) {
-                            for n in p.names().filter(|n| n.ends_with(".primitives_processed") || n.ends_with(".visual_processed") || n.ends_with(".prefab") || n.ends_with(".atlas_processed") || (n.ends_with(".dds") && (n.starts_with("content/") || n.starts_with("maps/landscape/")))) {
+                            for n in p.names().filter(|n| n.ends_with(".primitives_processed") || n.ends_with(".visual_processed") || n.ends_with(".prefab") || n.ends_with(".atlas_processed") || n.ends_with(".srt") || (n.ends_with(".dds") && (n.starts_with("content/") || n.starts_with("maps/landscape/")))) {
                                 let existing_is_hd = map.get(n).map(|v: &String| v.contains("_hd"));
                                 if existing_is_hd.is_none() || (existing_is_hd == Some(true) && !hd) {
                                     map.insert(n.clone(), name.clone());

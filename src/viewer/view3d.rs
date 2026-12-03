@@ -617,7 +617,9 @@ pub struct View3D {
     /// the uploaded indices show.
     obj_indices: Vec<u32>,
     destructibles: Vec<[u32; 4]>,
-    destroyed_shown: Option<usize>,
+    destroyed_shown: Option<(usize, bool)>,
+    /// Trees and bushes in the object indices (first, count; `MapScene::trees`).
+    trees: [u32; 2],
     cam: Option<Camera>,
     /// Tank the camera follows (right-click a tank / "Follow" in its panel; panning stops it).
     follow: Option<i32>,
@@ -663,8 +665,9 @@ impl View3D {
         }
 
         let objects = flat_colored(&map.objects);
-        let obj_indices = if map.destructibles.is_empty() { Vec::new() } else { objects.indices.clone() };
+        let obj_indices = if map.destructibles.is_empty() && map.trees[1] == 0 { Vec::new() } else { objects.indices.clone() };
         let destructibles = map.destructibles;
+        let trees = map.trees;
         let (atlas, atlas_grid) = (map.atlas, map.atlas_grid);
         let mut water = Vec::new();
         for wq in &map.water {
@@ -694,7 +697,7 @@ impl View3D {
             gl.prefab_data.push((i, obj_geom(&mesh, |p| p)));
             prefab_keys.insert(name, i);
         }
-        Self { terrain, tanks: keys, prefabs: prefab_keys, gun_len, gl: Arc::new(Mutex::new(gl)), obj_indices, destructibles, destroyed_shown: None, cam: None, follow: None }
+        Self { terrain, tanks: keys, prefabs: prefab_keys, gun_len, gl: Arc::new(Mutex::new(gl)), obj_indices, destructibles, destroyed_shown: None, trees, cam: None, follow: None }
     }
 
     /// Start the camera looking at a world position.
@@ -897,9 +900,10 @@ impl BattleView for View3D {
             _ => [0.0; 3],
         };
 
-        // Destroyed map objects: re-upload the object indices when the set changes.
-        if !self.destructibles.is_empty() && self.destroyed_shown != Some(input.destroyed.len()) {
-            self.destroyed_shown = Some(input.destroyed.len());
+        // Destroyed map objects and the trees setting: re-upload the object indices when they change.
+        let shown = (input.destroyed.len(), st.trees);
+        if !self.obj_indices.is_empty() && self.destroyed_shown != Some(shown) {
+            self.destroyed_shown = Some(shown);
             let visible = crate::replay::battle::destructible_visible(input.destroyed, &self.destructibles);
             let mut idx = self.obj_indices.clone();
             for (r, vis) in self.destructibles.iter().zip(visible) {
@@ -908,6 +912,12 @@ impl BattleView for View3D {
                     if let Some(s) = idx.get_mut(a..a + n) {
                         s.fill(0);
                     }
+                }
+            }
+            if !st.trees {
+                let (a, n) = (self.trees[0] as usize, self.trees[1] as usize);
+                if let Some(s) = idx.get_mut(a..a + n) {
+                    s.fill(0);
                 }
             }
             self.gl.lock().unwrap().objects_update = Some(idx);

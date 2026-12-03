@@ -304,6 +304,7 @@ pub fn toggle_row(ui: &mut egui::Ui, title: &str, vs: &mut super::settings::View
         t(ui, "Shots", &mut vs.show_shots);
         if is3d {
             t(ui, "Textures", &mut vs.textures);
+            t(ui, "Trees", &mut vs.trees);
         } else {
             t(ui, "Grid", &mut vs.show_grid);
         }

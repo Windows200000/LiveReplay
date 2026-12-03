@@ -154,6 +154,7 @@ struct ScenePack {
     atlas: Vec<u8>,
     atlas_grid: u32,
     destructibles: Vec<[u32; 4]>,
+    trees: [u32; 2],
 }
 
 pub fn scene_pack(sc: &MapScene) -> Vec<u8> {
@@ -166,6 +167,7 @@ pub fn scene_pack(sc: &MapScene) -> Vec<u8> {
         atlas: sc.atlas.as_ref().map(tile_levels).unwrap_or_default(),
         atlas_grid: sc.atlas_grid,
         destructibles: sc.destructibles.clone(),
+        trees: sc.trees,
     })
 }
 
@@ -179,6 +181,7 @@ pub fn decode_scene_pack(b: &[u8]) -> Option<MapScene> {
         atlas: (!p.atlas.is_empty()).then_some(p.atlas),
         atlas_grid: p.atlas_grid,
         destructibles: p.destructibles,
+        trees: p.trees,
     })
 }
 

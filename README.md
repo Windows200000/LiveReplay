@@ -157,10 +157,6 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   mobile browsers hide their address bar, and back up to show it again; in portrait, rearrange for a bigger viewer with
   the team lists below; on lower resolutions the start page uses only half the window for the battle list: put things
   next to each other to fill the empty space. Status: open (not started).
-- R24 (user, for the future): bushes and trees in the 3D view (from the game files, like the buildings), with a
-  display setting to turn them on and off. Status: open (not started).
-  Test map (user): Prokhorovka, e.g. the user's Panhard EBR 75 battles there (23.11.2026 19:12) and the Skirmish /
-  Encounter battles below.
 - R25 (user): buildings still missing in 3D on Prokhorovka (Skirmish / Encounter battles, e.g. KR-1 13.11.2026
   21:14:08 and the others 09.-22.11.2026); find why (general fix, all maps). Status: general fix done, waiting for
   the user: which objects exist was decided from the game mode id (bit N = mode N), but the bits are per map
@@ -179,6 +175,12 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   Status: open (not started).
 
 ### Done
+- R24 (user): bushes and trees in the 3D view (from the game files, like the buildings), with a display setting to
+  turn them on and off. Status: done: every SpeedTree placed in space.bin (`SpTr`: transform, `.srt` file, visibility
+  mask) is drawn as a light low-poly shape (cone for conifers, trunk + crown for broadleaf trees, a blob for bushes,
+  reeds and sunflowers), sized from the `.srt` file's bounds and coloured by kind (dry bushes brown). Only the trees of
+  the battle's map variant; trees knocked over in the battle disappear when they fall (`fallenTrees`). "Trees" in the
+  3D display settings turns them off. Desktop and web (same scene data). Tested on Prokhorovka.
 - R26 (user): destructible buildings: pick a Prokhorovka battle with many shots into buildings and find out whether the
   replay records their destruction (then show it in 3D, also on the 2D map if useful). Status: done: replays record
   it (one `AreaDestructibles` entity per 100 m chunk, its lists of destroyed fragiles / building parts / fallen

@@ -21,4 +21,5 @@ fn main() {
         "objects: {} triangles, water {}, destructible ranges {} ({} intact / {} rubble triangles)",
         sc.objects.indices.len() / 3, sc.water.len(), sc.destructibles.len(), parts, rubble
     );
+    eprintln!("trees: {} triangles from index {}", sc.trees[1] / 3, sc.trees[0]);
 }

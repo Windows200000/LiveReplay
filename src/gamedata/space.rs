@@ -17,6 +17,8 @@ pub struct Space {
     pub models: Vec<(Option<String>, [f32; 3], [f32; 3])>,
     /// Water bodies: (min, max) boxes; the surface is at `min.y`.
     pub water: Vec<([f32; 3], [f32; 3])>,
+    /// SpeedTrees (`SpTr`), indexed by `DestructiblePart::Tree`.
+    pub trees: Vec<Tree>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,5 +165,32 @@ pub fn parse(b: &[u8]) -> Option<Space> {
             }
         }
     }
-    Some(Space { instances, destructibles, models, water })
+    // SpeedTrees: array 0 = per tree a column-major 4x4 transform, the .srt path key, two u32s
+    // and the visibility mask (same bits as the instance masks).
+    let mut trees = Vec::new();
+    if let Some(&(off, size)) = sections.get("SpTr") {
+        if let Some(&(es, cnt, d)) = arrays(b, off, size).first().filter(|a| a.0 >= 80) {
+            for i in 0..cnt {
+                let e = i * es;
+                let mut m = [0f32; 16];
+                for (k, v) in m.iter_mut().enumerate() {
+                    *v = f32_at(d, e + 4 * k).unwrap_or(0.0);
+                }
+                let path = u32_at(d, e + 64).and_then(|k| strings.get(&k)).cloned().unwrap_or_default();
+                let mask = u32_at(d, e + 76).unwrap_or(u32::MAX);
+                trees.push(Tree { transform: m, path, mask });
+            }
+        }
+    }
+    Some(Space { instances, destructibles, models, water, trees })
+}
+
+/// A placed SpeedTree (tree, bush, sunflowers, ...).
+pub struct Tree {
+    /// Column-major 4x4 transform.
+    pub transform: [f32; 16],
+    /// ".srt" path, e.g. "vegetation/Conifers/Scots_Pine/Scots_Pine_22m.srt".
+    pub path: String,
+    /// Visibility mask, like `Space::instances[..].2`.
+    pub mask: u32,
 }
