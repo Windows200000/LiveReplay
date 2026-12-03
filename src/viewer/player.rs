@@ -41,6 +41,9 @@ pub trait Assets: Send + Sync {
 #[derive(Clone)]
 pub struct Request3D {
     pub map: String,
+    /// Which map objects exist (`Battle::scene_mask`).
+    pub mask: u32,
+    /// Game mode (older scene data on the server is keyed by it).
     pub gameplay_id: i32,
     pub vehicle_types: Vec<String>,
     pub prefabs: Vec<String>,
@@ -534,7 +537,7 @@ pub mod native {
             let arena = self.game.arena(map).ok_or_else(|| format!("Map '{map}' not found"))?;
             let terrain = cache.terrain(&self.game, map).ok_or_else(|| format!("Could not read terrain for '{map}'"))?;
             let minimap = self.game.minimap(&arena);
-            let map_scene = cache.scene(&self.game, map, req.gameplay_id).unwrap_or_default();
+            let map_scene = cache.scene(&self.game, map, req.mask).unwrap_or_default();
             let mut tanks = std::collections::HashMap::new();
             for vt in &req.vehicle_types {
                 if let Some(m) = cache.tank(&self.game, vt) {
@@ -1170,7 +1173,7 @@ impl ReplayViewer {
                     prefabs.sort();
                     prefabs.dedup();
                     assets.request_3d(
-                        Request3D { map: loaded.battle.map.clone(), gameplay_id: loaded.battle.gameplay_id, vehicle_types: types, prefabs },
+                        Request3D { map: loaded.battle.map.clone(), mask: loaded.battle.scene_mask(), gameplay_id: loaded.battle.gameplay_id, vehicle_types: types, prefabs },
                         tx,
                     );
                     loaded.rx3d = Some(rx);
@@ -1208,9 +1211,11 @@ impl ReplayViewer {
                 super::minimap2d::EventView { name: e.name.clone(), warning: !done, done, pos: e.pos }
             })
             .collect();
+        let destroyed = &battle.destroyed[..battle.destroyed.partition_point(|d| d.t <= t)];
         let input = ViewInput {
             units: &units,
             scenario: &scenario,
+            destroyed,
             events: &events,
             shots: &shots,
             settings: self.settings.active(),

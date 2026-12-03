@@ -14,6 +14,10 @@ pub struct Mesh {
     pub corner_uv: Vec<[f32; 2]>,
     /// Optional per-triangle texture id (len = indices.len() / 3).
     pub tri_tex: Vec<u16>,
+    /// Optional per-triangle part of a destructible object (len = indices.len() / 3): 0 = the object,
+    /// k = its intact part k - 1, 0x8000 | k = the rubble shown once that part (0: the object) broke.
+    /// Only while building a scene (not stored).
+    pub tri_part: Vec<u16>,
 }
 
 impl Mesh {
@@ -69,7 +73,8 @@ impl Mesh {
         let mut seen = std::collections::HashSet::new();
         let mut indices = Vec::new();
         let textured = self.corner_uv.len() == self.indices.len() && self.tri_tex.len() * 3 == self.indices.len();
-        let (mut corner_uv, mut tri_tex) = (Vec::new(), Vec::new());
+        let parts = self.tri_part.len() * 3 == self.indices.len();
+        let (mut corner_uv, mut tri_tex, mut tri_part) = (Vec::new(), Vec::new(), Vec::new());
         for (ti, t) in self.indices.chunks_exact(3).enumerate() {
             let (Some(&a), Some(&b), Some(&c)) = (remap.get(t[0] as usize), remap.get(t[1] as usize), remap.get(t[2] as usize)) else {
                 continue;
@@ -85,9 +90,46 @@ impl Mesh {
                     corner_uv.extend_from_slice(&self.corner_uv[ti * 3..ti * 3 + 3]);
                     tri_tex.push(self.tri_tex[ti]);
                 }
+                if parts {
+                    tri_part.push(self.tri_part[ti]);
+                }
             }
         }
-        Mesh { positions, indices, colors, corner_uv, tri_tex }
+        Mesh { positions, indices, colors, corner_uv, tri_tex, tri_part }
+    }
+
+    /// The triangles `keep` accepts (by triangle index), with only the vertices they use.
+    pub fn filter_tris(&self, keep: impl Fn(usize) -> bool) -> Mesh {
+        let mut out = Mesh::default();
+        let mut remap: HashMap<u32, u32> = HashMap::new();
+        let textured = self.corner_uv.len() == self.indices.len() && self.tri_tex.len() * 3 == self.indices.len();
+        let parts = self.tri_part.len() * 3 == self.indices.len();
+        for (ti, t) in self.indices.chunks_exact(3).enumerate() {
+            if !keep(ti) || t.iter().any(|&i| i as usize >= self.positions.len()) {
+                continue;
+            }
+            for &i in t {
+                let n = *remap.entry(i).or_insert_with(|| {
+                    out.positions.push(self.positions[i as usize]);
+                    if let Some(c) = self.colors.get(i as usize) {
+                        out.colors.push(*c);
+                    }
+                    out.positions.len() as u32 - 1
+                });
+                out.indices.push(n);
+            }
+            if textured {
+                out.corner_uv.extend_from_slice(&self.corner_uv[ti * 3..ti * 3 + 3]);
+                out.tri_tex.push(self.tri_tex[ti]);
+            }
+            if parts {
+                out.tri_part.push(self.tri_part[ti]);
+            }
+        }
+        if out.colors.len() != out.positions.len() {
+            out.colors.clear();
+        }
+        out
     }
 
     pub fn append(&mut self, other: &Mesh) {
@@ -103,6 +145,9 @@ impl Mesh {
         if other.corner_uv.len() == other.indices.len() {
             self.corner_uv.extend_from_slice(&other.corner_uv);
             self.tri_tex.extend_from_slice(&other.tri_tex);
+        }
+        if other.tri_part.len() * 3 == other.indices.len() {
+            self.tri_part.extend_from_slice(&other.tri_part);
         }
     }
 }

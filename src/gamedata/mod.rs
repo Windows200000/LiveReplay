@@ -180,6 +180,31 @@ impl GameData {
         pxml::parse(&self.read(pkg, path)?)
     }
 
+    /// Destructible map models (`scripts/destructibles.xml`): lower-case model path without
+    /// extension -> its parts' material names in the game's order (empty: breaks as a whole).
+    pub fn destructible_parts(&self) -> HashMap<String, Vec<String>> {
+        let mut out = HashMap::new();
+        let Some(root) = self.script_xml("scripts/destructibles.xml") else { return out };
+        for section in root.children.iter().filter(|s| s.name == "fragiles" || s.name == "structures") {
+            for e in &section.children {
+                let Some(file) = e.child_text("filename") else { continue };
+                let key = file.trim().trim_end_matches(".model").to_lowercase();
+                let parts = e
+                    .child("modules")
+                    .map(|m| m.children.iter().filter_map(|m| m.child_text("matName").map(|s| s.trim().to_string())).collect())
+                    .unwrap_or_default();
+                out.insert(key, parts);
+            }
+        }
+        out
+    }
+
+    /// A game mode's bit in a map's object visibility masks (`space.settings`).
+    pub fn visibility_bit(&self, map: &str, gameplay: &str) -> Option<u32> {
+        let settings = self.read_xml(&format!("{map}.pkg"), &format!("spaces/{map}/space.settings"))?;
+        space::visibility_bit(&settings, gameplay)
+    }
+
     pub fn script_xml(&self, path: &str) -> Option<Node> {
         self.read_xml("scripts.pkg", path)
     }

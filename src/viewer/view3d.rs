@@ -227,6 +227,8 @@ struct Gl {
     /// Pixels per atlas tile (smaller in the web packs).
     atlas_tile_px: f32,
     objects: Option<(glow::VertexArray, i32)>,
+    /// New object index list to upload (destroyed objects collapsed, rubble shown).
+    objects_update: Option<Vec<u32>>,
     water: Option<(glow::VertexArray, i32)>,
     meshes: HashMap<usize, (glow::VertexArray, i32)>,
     line_vao: Option<glow::VertexArray>,
@@ -385,6 +387,12 @@ impl Gl {
                 self.water = vao_f32(gl, &p.water, &[3, 3]).map(|v| (v, (p.water.len() / 6) as i32));
             }
         }
+        if let (Some(idx), Some((vao, n))) = (self.objects_update.take(), self.objects) {
+            if idx.len() == n as usize {
+                gl.bind_vertex_array(Some(vao));
+                gl.buffer_sub_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, 0, as_bytes(&idx));
+            }
+        }
         for (key, verts) in std::mem::take(&mut self.prefab_data) {
             if let Some(v) = obj_vao(gl, &verts) {
                 self.prefab_vaos.insert(key, v);
@@ -531,6 +539,9 @@ fn obj_geom(mesh: &Mesh, r: impl Fn([f32; 3]) -> [f32; 3]) -> ObjGeom {
     let mut seen: HashMap<([u32; 3], [u32; 2], u32, [u8; 3]), u32> = HashMap::new();
     for (ti, t) in mesh.indices.chunks_exact(3).enumerate() {
         if t.iter().any(|&i| mesh.positions.get(i as usize).is_none()) {
+            // Keep triangle i at indices 3i.. (destructible ranges address them): a collapsed one.
+            let v = g.indices.last().copied().unwrap_or(0);
+            g.indices.extend_from_slice(&[v, v, v]);
             continue;
         }
         let tile = if textured && mesh.tri_tex[ti] != u16::MAX { mesh.tri_tex[ti] as f32 } else { -1.0 };
@@ -602,6 +613,11 @@ pub struct View3D {
     /// vehicle type -> gun length from its pivot to the muzzle (m)
     gun_len: HashMap<String, f32>,
     gl: Arc<Mutex<Gl>>,
+    /// Map-object indices as built, the destructible ranges in them, and how many destructions
+    /// the uploaded indices show.
+    obj_indices: Vec<u32>,
+    destructibles: Vec<[u32; 4]>,
+    destroyed_shown: Option<usize>,
     cam: Option<Camera>,
     /// Tank the camera follows (right-click a tank / "Follow" in its panel; panning stops it).
     follow: Option<i32>,
@@ -647,6 +663,8 @@ impl View3D {
         }
 
         let objects = flat_colored(&map.objects);
+        let obj_indices = if map.destructibles.is_empty() { Vec::new() } else { objects.indices.clone() };
+        let destructibles = map.destructibles;
         let (atlas, atlas_grid) = (map.atlas, map.atlas_grid);
         let mut water = Vec::new();
         for wq in &map.water {
@@ -676,7 +694,7 @@ impl View3D {
             gl.prefab_data.push((i, obj_geom(&mesh, |p| p)));
             prefab_keys.insert(name, i);
         }
-        Self { terrain, tanks: keys, prefabs: prefab_keys, gun_len, gl: Arc::new(Mutex::new(gl)), cam: None, follow: None }
+        Self { terrain, tanks: keys, prefabs: prefab_keys, gun_len, gl: Arc::new(Mutex::new(gl)), obj_indices, destructibles, destroyed_shown: None, cam: None, follow: None }
     }
 
     /// Start the camera looking at a world position.
@@ -879,6 +897,21 @@ impl BattleView for View3D {
             _ => [0.0; 3],
         };
 
+        // Destroyed map objects: re-upload the object indices when the set changes.
+        if !self.destructibles.is_empty() && self.destroyed_shown != Some(input.destroyed.len()) {
+            self.destroyed_shown = Some(input.destroyed.len());
+            let visible = crate::replay::battle::destructible_visible(input.destroyed, &self.destructibles);
+            let mut idx = self.obj_indices.clone();
+            for (r, vis) in self.destructibles.iter().zip(visible) {
+                if !vis {
+                    let (a, n) = (r[1] as usize, r[2] as usize);
+                    if let Some(s) = idx.get_mut(a..a + n) {
+                        s.fill(0);
+                    }
+                }
+            }
+            self.gl.lock().unwrap().objects_update = Some(idx);
+        }
         let prefabs: Vec<(usize, Mat4)> = input
             .scenario
             .iter()

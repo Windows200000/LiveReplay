@@ -42,6 +42,8 @@ pub struct ScenarioView {
 pub struct ViewInput<'a> {
     pub units: &'a [Unit],
     pub scenario: &'a [ScenarioView],
+    /// Map objects destroyed so far (3D hides them).
+    pub destroyed: &'a [crate::replay::battle::Destroyed],
     /// Random events at this moment (danger zone or aftermath).
     pub events: &'a [EventView],
     pub shots: &'a [ShotView],

@@ -162,9 +162,13 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   Test map (user): Prokhorovka, e.g. the user's Panhard EBR 75 battles there (23.11.2026 19:12) and the Skirmish /
   Encounter battles below.
 - R25 (user): buildings still missing in 3D on Prokhorovka (Skirmish / Encounter battles, e.g. KR-1 13.11.2026
-  21:14:08 and the others 09.-22.11.2026); find why (general fix, all maps). Status: open (not started).
-- R26 (user): destructible buildings: pick a Prokhorovka battle with many shots into buildings and find out whether the
-  replay records their destruction (then show it in 3D, also on the 2D map if useful). Status: open (not started).
+  21:14:08 and the others 09.-22.11.2026); find why (general fix, all maps). Status: general fix done, waiting for
+  the user: which objects exist was decided from the game mode id (bit N = mode N), but the bits are per map
+  (`spaceVisibilityFlags` in `space.settings`, e.g. Onslaught = bit 2 on Prokhorovka, not 20). Now the replay's own
+  mask is used (the server sends it, space data key 0), with `space.settings` as the fallback; 3D scenes are keyed by
+  that mask. For the Prokhorovka Skirmishes the server's mask is Encounter's, and with it the game itself hides the
+  west village (it exists only in Onslaught); every other building there is drawn (checked against the Onslaught
+  minimap). If something is still missing: where on the map (screenshot) and in which battle.
 - R27 (user): replay management: select battles in the list (several at once) and delete them, with a popup holding
   two checkboxes, "Local" and "Online" (either or both). Desktop app only; the website keeps having no replay
   management. Status: open (not started).
@@ -175,6 +179,15 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   Status: open (not started).
 
 ### Done
+- R26 (user): destructible buildings: pick a Prokhorovka battle with many shots into buildings and find out whether the
+  replay records their destruction (then show it in 3D, also on the 2D map if useful). Status: done: replays record
+  it (one `AreaDestructibles` entity per 100 m chunk, its lists of destroyed fragiles / building parts / fallen
+  columns / fallen trees; nested property updates while in view, the full lists when a chunk comes into view).
+  space.bin's `WGDE` table maps (chunk, index) to the placed models (and trees); `destructibles.xml` names each
+  building part's material, so a broken wall disappears and its rubble (`d_` materials, simplified more) appears at
+  the moment it broke; small objects disappear whole. Works on every map, desktop and web (scene data now carries the
+  destructible ranges; the web falls back to the older scene data until an app uploads the new one). Not on the 2D
+  map: its image is the game's static minimap.
 - R21 (user): release 1.2 after a security check of everything since the first Reddit post; all GitHub builds must
   pass (the macOS arm64 job was cancelled waiting for a runner). Status: done: independent security review of everything since `84b86cc`, all findings fixed
   except one low one (see the third security review below); all GitHub builds pass; released as 1.2.0.

@@ -179,6 +179,76 @@ pub struct ScenarioObject {
     pub removed: Option<f32>,
 }
 
+/// What broke: a whole object, a part of a building, a column or a tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum DestroyedKind {
+    /// A part (module) of a building.
+    Module,
+    /// A whole object (small house, shed, fence, carriage, ...).
+    #[default]
+    Fragile,
+    Column,
+    Tree,
+}
+
+/// A map object destroyed in the battle: `key` = chunk id << 16 | the object's index in that chunk's
+/// destructibles list (space.bin `WGDE`, see `gamedata::space`).
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Destroyed {
+    /// When the replay first shows it destroyed (for objects broken out of view: when the area came into view).
+    pub t: f32,
+    pub key: u32,
+    pub kind: DestroyedKind,
+    /// Building part (Module) or fall direction (Column / Tree), as the game sends it.
+    pub extra: u8,
+}
+
+/// First material kind of building parts: a destroyed part is sent as (kind << 1 | flag), kind =
+/// this + the part's index in `destructibles.xml` (seen: 73.. on every map checked).
+const FIRST_PART_MATKIND: u8 = 73;
+
+impl Destroyed {
+    /// For a building part: its index in the object's parts list.
+    pub fn part_index(&self) -> Option<usize> {
+        (self.kind == DestroyedKind::Module).then(|| (self.extra >> 1).checked_sub(FIRST_PART_MATKIND)).flatten().map(usize::from)
+    }
+}
+
+/// Which map-object ranges (`MapScene::destructibles`: key, first, count, part) are drawn after
+/// these destructions: intact parts until they (or the whole object) break, rubble after.
+pub fn destructible_visible(destroyed: &[Destroyed], ranges: &[[u32; 4]]) -> Vec<bool> {
+    let mut whole = std::collections::HashSet::new();
+    let mut parts = std::collections::HashSet::new();
+    for d in destroyed {
+        match d.part_index() {
+            Some(k) => {
+                parts.insert((d.key, k as u32 + 1));
+            }
+            None if d.kind != DestroyedKind::Module => {
+                whole.insert(d.key);
+            }
+            None => {}
+        }
+    }
+    ranges
+        .iter()
+        .map(|&[key, _, _, part]| {
+            let rubble = part & 0x8000 != 0;
+            let k = part & 0x7fff;
+            let broken = whole.contains(&key) || (k > 0 && parts.contains(&(key, k)));
+            broken == rubble
+        })
+        .collect()
+}
+
+/// The game's id of the 100 m chunk containing a point: (x / 100 + 127) << 8 | (z / 100 + 127),
+/// as used by `AreaDestructibles` and space.bin's destructibles table.
+pub fn destructible_chunk(x: f32, z: f32) -> u32 {
+    let c = |v: f32| (((v / 100.0).floor() as i32 + 127).clamp(0, 255)) as u32;
+    c(x) << 8 | c(z)
+}
+
 /// Capture state of one base at one moment.
 #[derive(Debug, Clone, Default, Copy, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -197,6 +267,15 @@ pub struct CaptureSample {
 }
 
 impl Battle {
+    /// Which map objects exist: the replay's visibility mask, else (older parses) the game mode's bit.
+    pub fn scene_mask(&self) -> u32 {
+        if self.visibility_mask != 0 {
+            self.visibility_mask
+        } else {
+            1u32.checked_shl(self.gameplay_id.max(0) as u32).unwrap_or(1)
+        }
+    }
+
     /// Where a base is: the owner team's base, or the neutral control point (Encounter).
     pub fn base_pos(&self, team: u8, base_id: u8) -> Option<[f32; 2]> {
         let own = self.team_bases.get((team as usize).wrapping_sub(1)).filter(|v| !v.is_empty());
@@ -254,6 +333,13 @@ pub struct Battle {
     pub hits: Vec<Hit>,
     /// Numeric gameplay type (arenaTypeID >> 16): 0 = standard, 1 = encounter, 2 = assault, ...
     pub gameplay_id: i32,
+    /// Which map objects exist in this battle: the server's item visibility mask (bit N = the map's
+    /// variant N, see `space.settings`), from the replay; 0 = unknown (older parses).
+    #[serde(default)]
+    pub visibility_mask: u32,
+    /// Map objects destroyed during the battle, in time order.
+    #[serde(default)]
+    pub destroyed: Vec<Destroyed>,
     pub scenario: Vec<ScenarioObject>,
     #[serde(default)]
     pub random_events: Vec<RandomEvent>,
@@ -506,6 +592,31 @@ impl Battle {
         let network_type_id = defs.entities.iter().position(|e| e.name == "NetworkEntity").map(|i| i as u16 + 1);
         let network_def = defs.by_name("NetworkEntity");
         let mut scenario_ids: HashMap<i32, usize> = HashMap::new();
+        // Destroyed map objects: one AreaDestructibles entity per 100 m chunk, with its lists of
+        // destroyed modules / fragiles / fallen columns / fallen trees (in the def's order, which is
+        // also the order of the 2-bit property index in nested updates).
+        let destr_type_id = defs.entities.iter().position(|e| e.name == "AreaDestructibles").map(|i| i as u16 + 1);
+        let destr_def = defs.by_name("AreaDestructibles");
+        const DESTR_LISTS: [(&str, DestroyedKind, usize); 4] = [
+            ("destroyedModules", DestroyedKind::Module, 3),
+            ("destroyedFragiles", DestroyedKind::Fragile, 3),
+            ("fallenColumns", DestroyedKind::Column, 3),
+            ("fallenTrees", DestroyedKind::Tree, 5),
+        ];
+        // entity id -> chunk id; (key, kind) already seen
+        let mut destr_chunks: HashMap<i32, u32> = HashMap::new();
+        let mut destr_seen: std::collections::HashSet<(u32, DestroyedKind, u8)> = std::collections::HashSet::new();
+        let mut add_destroyed = |b: &mut Battle, t: f32, chunk: u32, kind: DestroyedKind, v: &[u8]| {
+            if v.len() < 3 {
+                return;
+            }
+            let key = chunk << 16 | (v[0] as u32) << 8 | v[1] as u32;
+            // A building part is told apart by its module byte; anything else breaks once.
+            let part = if kind == DestroyedKind::Module { v[2] } else { 0 };
+            if destr_seen.insert((key, kind, part)) {
+                b.destroyed.push(Destroyed { t, key, kind, extra: v[2] });
+            }
+        };
         let m_update_arena = avatar.and_then(|a| a.method_index("updateArena"));
         let m_avatar_health = avatar.and_then(|a| a.method_index("onVehicleHealthChanged"));
         let m_health = vehicle_def.and_then(|v| v.method_index("onHealthChanged"));
@@ -568,6 +679,32 @@ impl Battle {
                         }
                     }
                 }
+                // Space data: space id, key, u32 length, value. Key 0 = the item visibility mask
+                // (which map objects exist in this battle).
+                0x0d => {
+                    let (Some(_), Some(key), Some(len)) = (c.u32(), c.u32(), c.u32()) else { continue };
+                    if key == 0 && len == 4 {
+                        if let Some(mask) = c.u32() {
+                            b.visibility_mask = mask;
+                        }
+                    }
+                }
+                // Nested property change: entity id, u8, u32 length, data. For the destructibles'
+                // lists the data starts with 1 bit + the list's 2-bit index, then the slice position,
+                // and ends with the appended tuple.
+                0x24 => {
+                    let (Some(id), Some(_), Some(len)) = (c.i32(), c.u8(), c.u32()) else { continue };
+                    let Some(&chunk) = destr_chunks.get(&id) else { continue };
+                    let Some(data) = c.take(len as usize) else { continue };
+                    let Some(&first) = data.first() else { continue };
+                    if first & 0x80 == 0 {
+                        continue;
+                    }
+                    let (_, kind, size) = DESTR_LISTS[((first >> 5) & 3) as usize];
+                    if data.len() > size {
+                        add_destroyed(&mut b, p.time, chunk, kind, &data[data.len() - size..]);
+                    }
+                }
                 // Recording player's vehicle id
                 0x22 => {
                     if let Some(id) = c.i32() {
@@ -579,6 +716,26 @@ impl Battle {
                     let (Some(id), Some(ty)) = (c.i32(), c.i16()) else { continue };
                     let ty = ty as u16;
                     entity_types.insert(id, ty);
+                    if Some(ty) == destr_type_id {
+                        // id, type, 3 x i32, position (the chunk), direction, state (u32 len, u8 count, props)
+                        c.take(12);
+                        let pos = [c.f32().unwrap_or(0.0), c.f32().unwrap_or(0.0), c.f32().unwrap_or(0.0)];
+                        let chunk = destructible_chunk(pos[0], pos[2]);
+                        destr_chunks.insert(id, chunk);
+                        c.take(12);
+                        let (Some(dd), Some(_), Some(count)) = (destr_def, c.u32(), c.u8()) else { continue };
+                        for _ in 0..count {
+                            let Some(idx) = c.u8() else { break };
+                            let Some(prop) = dd.client_props.get(idx as usize) else { break };
+                            let Some(val) = c.read(&prop.ty) else { break };
+                            let Some(&(_, kind, _)) = DESTR_LISTS.iter().find(|l| l.0 == prop.name) else { continue };
+                            for item in val.list() {
+                                let bytes: Vec<u8> = item.list().iter().map(|v| v.int() as u8).collect();
+                                add_destroyed(&mut b, p.time, chunk, kind, &bytes);
+                            }
+                        }
+                        continue;
+                    }
                     if Some(ty) == network_type_id {
                         // Map scenario object: id, type, 3 x i32, position, direction, state (name, prefab_path, ...).
                         c.take(12);
@@ -992,6 +1149,12 @@ impl Battle {
         if !late_kills.is_empty() {
             b.events.extend(late_kills);
             b.events.sort_by(|a, c| a.t.total_cmp(&c.t));
+        }
+        // No mask in the replay: the game mode's bit from the map's space.settings.
+        if b.visibility_mask == 0 {
+            if let Some(bit) = gd.visibility_bit(&b.map, &b.gameplay) {
+                b.visibility_mask = 1 << bit;
+            }
         }
         Ok(b)
     }

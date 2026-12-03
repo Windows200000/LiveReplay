@@ -7,12 +7,37 @@
 use std::collections::HashMap;
 
 pub struct Space {
-    /// (model index, column-major 4x4 transform, game-mode visibility mask: bit N = gameplay type N)
-    pub instances: Vec<(usize, [f32; 16], u32)>,
+    /// (model index, column-major 4x4 transform, visibility mask: bit N = the map's variant N
+    /// (see `visibility_bit`), index in space.bin's instance table)
+    pub instances: Vec<(usize, [f32; 16], u32, u32)>,
+    /// Destructible objects (`WGDE`): (chunk id << 16 | index in the chunk) -> its parts, as the
+    /// game numbers them in `AreaDestructibles` (see `replay::battle::Destroyed`).
+    pub destructibles: HashMap<u32, Vec<DestructiblePart>>,
     /// Model primitives path (".primitives", without "_processed") and local bounds.
     pub models: Vec<(Option<String>, [f32; 3], [f32; 3])>,
     /// Water bodies: (min, max) boxes; the surface is at `min.y`.
     pub water: Vec<([f32; 3], [f32; 3])>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestructiblePart {
+    /// Index in space.bin's instance table (`Space::instances[..].3`).
+    Instance(u32),
+    /// Index in space.bin's SpeedTree table.
+    Tree(u32),
+}
+
+/// The visibility bit of a game mode on a map: `spaceVisibilityFlags` in the map's
+/// `space.settings` (tag = gameplay name, e.g. "domination" -> bit 1, "comp7" -> bit 2 on
+/// Prokhorovka). None when the map doesn't list the mode.
+pub fn visibility_bit(settings: &super::pxml::Node, gameplay: &str) -> Option<u32> {
+    settings
+        .child("spaceVisibilityFlags")?
+        .children
+        .iter()
+        .find(|t| t.child_text("tag").map(str::trim) == Some(gameplay))
+        .and_then(|t| t.child_text("bitIndex")?.trim().parse().ok())
+        .filter(|&b: &u32| b < 32)
 }
 
 fn u32_at(b: &[u8], o: usize) -> Option<u32> {
@@ -95,7 +120,7 @@ pub fn parse(b: &[u8]) -> Option<Space> {
                 let idx = u32_at(md, i * mes).unwrap_or(u32::MAX) as usize;
                 let mask = masks.and_then(|m| u32_at(m.2, i * 4)).unwrap_or(u32::MAX);
                 if idx < models.len() {
-                    instances.push((idx, m, mask));
+                    instances.push((idx, m, mask, i as u32));
                 }
             }
         }
@@ -111,5 +136,32 @@ pub fn parse(b: &[u8]) -> Option<Space> {
             }
         }
     }
-    Some(Space { instances, models, water })
+    // Destructibles: array 0 = per chunk (chunk id, first, count) into array 1; array 1 = per
+    // destructible an inclusive range (first, last; first > last = none) into array 2; array 2 =
+    // parts: an instance index, or with bit 31 set a SpeedTree index.
+    let mut destructibles: HashMap<u32, Vec<DestructiblePart>> = HashMap::new();
+    if let Some(&(off, size)) = sections.get("WGDE") {
+        let a = arrays(b, off, size);
+        if let (Some(&(12, nc, chunks)), Some(&(8, nd, ranges)), Some(&(4, np, parts))) = (a.first(), a.get(1), a.get(2)) {
+            for ci in 0..nc {
+                let (Some(chunk), Some(first), Some(count)) = (u32_at(chunks, ci * 12), u32_at(chunks, ci * 12 + 4), u32_at(chunks, ci * 12 + 8)) else { continue };
+                for k in 0..count.min(0x10000) {
+                    let d = (first + k) as usize;
+                    if d >= nd {
+                        break;
+                    }
+                    let (Some(p0), Some(p1)) = (u32_at(ranges, d * 8), u32_at(ranges, d * 8 + 4)) else { continue };
+                    let list: Vec<DestructiblePart> = (p0..=p1)
+                        .take_while(|&p| (p as usize) < np)
+                        .filter_map(|p| u32_at(parts, p as usize * 4))
+                        .map(|v| if v & 0x8000_0000 != 0 { DestructiblePart::Tree(v & 0x7fff_ffff) } else { DestructiblePart::Instance(v) })
+                        .collect();
+                    if !list.is_empty() {
+                        destructibles.insert((chunk & 0xffff) << 16 | k, list);
+                    }
+                }
+            }
+        }
+    }
+    Some(Space { instances, destructibles, models, water })
 }

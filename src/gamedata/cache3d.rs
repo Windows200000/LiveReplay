@@ -15,7 +15,7 @@ use super::pkg::Pkg;
 use super::GameData;
 
 #[cfg(not(target_arch = "wasm32"))]
-const FORMAT: u32 = 19;
+const FORMAT: u32 = 20;
 /// Keep every 4th height sample: 65 samples / 100 m -> 17 samples (6.25 m spacing).
 const TERRAIN_STEP: usize = 4;
 
@@ -62,6 +62,10 @@ pub struct MapScene {
     /// ATLAS_TILE px; `objects.tri_tex` = tile index (u16::MAX = untextured, vertex colour).
     pub atlas: Option<Vec<u8>>,
     pub atlas_grid: u32,
+    /// Destructible objects in `objects`: (key = chunk id << 16 | index in the chunk, first index,
+    /// index count, part as in `Mesh::tri_part`); one object has an entry per part (and per
+    /// rubble). Intact parts are hidden once destroyed in the battle, rubble is shown then.
+    pub destructibles: Vec<[u32; 4]>,
 }
 
 pub const ATLAS_TILE: usize = 256;
@@ -243,6 +247,8 @@ fn encode_scene(sc: &MapScene) -> Vec<u8> {
         put_u32(&mut b, t.len() as u32);
         b.extend_from_slice(t);
     }
+    put_u32(&mut b, sc.destructibles.len() as u32);
+    sc.destructibles.iter().flatten().for_each(|v| put_u32(&mut b, *v));
     b
 }
 
@@ -263,7 +269,9 @@ pub fn decode_scene(raw: &[u8]) -> Option<MapScene> {
     };
     let atlas = tex()?;
     let albedo = tex()?;
-    Some(MapScene { objects, water, albedo, albedo_extent, atlas, atlas_grid })
+    let n = r.u32()? as usize;
+    let destructibles = (0..n.min(1 << 24)).map(|_| Some([r.u32()?, r.u32()?, r.u32()?, r.u32()?])).collect::<Option<Vec<_>>>()?;
+    Some(MapScene { objects, water, albedo, albedo_extent, atlas, atlas_grid, destructibles })
 }
 
 fn inflate(raw: &[u8]) -> Option<Vec<u8>> {
@@ -349,22 +357,24 @@ impl Cache3D {
         format!("maps/{map}.ground.dds")
     }
 
-    pub fn scene_path(map: &str, gameplay_id: i32) -> String {
-        format!("maps/{map}.{gameplay_id}.scene.bin")
+    /// Scenes are keyed by the battle's visibility mask (which map objects exist).
+    pub fn scene_path(map: &str, mask: u32) -> String {
+        format!("maps/{map}.m{mask:x}.scene.bin")
     }
 
     pub fn prefab_path(name: &str) -> String {
         format!("prefabs/{name}.bin")
     }
 
-    /// Buildings / water / ground texture for a map in a game mode (objects differ per mode).
-    pub fn scene(&self, gd: &GameData, map: &str, gameplay_id: i32) -> Option<MapScene> {
-        let path = self.dir.join(Self::scene_path(map, gameplay_id));
+    /// Buildings / water / ground texture for a map with the objects of a visibility mask
+    /// (`Battle::scene_mask`; objects differ per game mode).
+    pub fn scene(&self, gd: &GameData, map: &str, mask: u32) -> Option<MapScene> {
+        let path = self.dir.join(Self::scene_path(map, mask));
         if let Some(mut sc) = std::fs::read(&path).ok().and_then(|b| decode_scene(&b)) {
             sc.albedo = std::fs::read(self.dir.join(Self::ground_path(map))).ok();
             return Some(sc);
         }
-        let sc = self.build_scene(gd, map, gameplay_id)?;
+        let sc = self.build_scene(gd, map, mask)?;
         save(&path, &encode_scene(&sc));
         Some(sc)
     }
@@ -452,7 +462,7 @@ impl Cache3D {
         self.find_by_file_name(gd, name)
     }
 
-    fn build_scene(&self, gd: &GameData, map: &str, gameplay_id: i32) -> Option<MapScene> {
+    fn build_scene(&self, gd: &GameData, map: &str, visibility: u32) -> Option<MapScene> {
         let arena = gd.arena(map)?;
         let terrain = self.terrain(gd, map)?;
         let pkg = format!("{map}.pkg");
@@ -516,10 +526,20 @@ impl Cache3D {
         let mut tiles: HashMap<String, u16> = HashMap::new();
         let mut tile_imgs: Vec<super::dds::Image> = Vec::new();
         let mut tile_means: Vec<[f32; 3]> = Vec::new();
-        for (model, m, mask) in &space.instances {
-            // Objects of other game modes / map variants (bit N = gameplay type N).
-            // Bit N = gameplay type N (e.g. Live Oaks: 0x..01 = Standard only, 0x7ffffffe = all but Standard).
-            if (0..32).contains(&gameplay_id) && mask & (1u32 << gameplay_id) == 0 {
+        // Instance -> the destructible objects it is part of; destructible models -> their parts.
+        let destr_models = gd.destructible_parts();
+        let mut destr_of: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (key, parts) in &space.destructibles {
+            for p in parts {
+                if let super::space::DestructiblePart::Instance(i) = p {
+                    destr_of.entry(*i).or_default().push(*key);
+                }
+            }
+        }
+        for (model, m, mask, raw) in &space.instances {
+            // Objects of other game modes / map variants: the battle's visibility mask (the server's,
+            // from the replay) must share a bit with the object's.
+            if mask & visibility == 0 {
                 if std::env::var_os("LIVEREPLAY_DEBUG_OBJECTS").is_some() {
                     eprintln!("MASKED {} mask={mask:#x} at {:.0},{:.0}", space.models[*model].0.as_deref().unwrap_or("?"), m[12], m[14]);
                 }
@@ -540,7 +560,8 @@ impl Cache3D {
             }
             let mesh = meshes.entry(*model).or_insert_with(|| {
                 let path = path.as_ref()?;
-                let (mesh, tex_list, rock_tex) = self.object_mesh_tex(gd, path)?;
+                let parts = destr_models.get(&path.trim_end_matches(".primitives").to_lowercase()).map(Vec::as_slice);
+                let (mesh, tex_list, rock_tex) = self.object_mesh_tex(gd, path, parts)?;
                 // local texture id -> atlas tile
                 let mut map = Vec::with_capacity(tex_list.len());
                 for tp in &tex_list {
@@ -563,7 +584,14 @@ impl Cache3D {
                     };
                     map.push(tile);
                 }
-                Some((mesh.simplify((size / 16.0).clamp(0.3, 2.0)), map, rock_tex))
+                // Rubble (only seen once something broke) is kept much coarser.
+                let cell = (size / 16.0).clamp(0.3, 2.0);
+                let rubble = |ti: usize| mesh.tri_part.get(ti).is_some_and(|p| p & 0x8000 != 0);
+                let mut simple = mesh.filter_tris(|ti| !rubble(ti)).simplify(cell);
+                if mesh.tri_part.iter().any(|p| p & 0x8000 != 0) {
+                    simple.append(&mesh.filter_tris(rubble).simplify(cell * 3.0));
+                }
+                Some((simple, map, rock_tex))
             });
             let Some((mesh, tile_map, rock_tex)) = mesh else {
                 if std::env::var_os("LIVEREPLAY_DEBUG_OBJECTS").is_some() {
@@ -572,6 +600,23 @@ impl Cache3D {
                 continue;
             };
             let base = scene.objects.positions.len() as u32;
+            // Destructible: one range per run of triangles of the same part. Not one (a model
+            // also placed as plain scenery): its rubble triangles are collapsed.
+            let first = scene.objects.indices.len() as u32;
+            let tagged = mesh.tri_part.len() * 3 == mesh.indices.len();
+            let keys = destr_of.get(raw).filter(|_| tagged);
+            if let Some(keys) = keys {
+                let mut t0 = 0;
+                while t0 < mesh.tri_part.len() {
+                    let part = mesh.tri_part[t0];
+                    let t1 = (t0..mesh.tri_part.len()).find(|&t| mesh.tri_part[t] != part).unwrap_or(mesh.tri_part.len());
+                    for &k in keys {
+                        scene.destructibles.push([k, first + t0 as u32 * 3, (t1 - t0) as u32 * 3, part as u32]);
+                    }
+                    t0 = t1;
+                }
+            }
+            let collapse_rubble = tagged && keys.is_none();
             for p in &mesh.positions {
                 scene.objects.positions.push([
                     m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
@@ -579,7 +624,14 @@ impl Cache3D {
                     m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
                 ]);
             }
-            scene.objects.indices.extend(mesh.indices.iter().map(|i| i + base));
+            if collapse_rubble {
+                for (ti, t) in mesh.indices.chunks_exact(3).enumerate() {
+                    let rubble = mesh.tri_part[ti] & 0x8000 != 0;
+                    scene.objects.indices.extend(t.iter().map(|&i| if rubble { t[0] + base } else { i + base }));
+                }
+            } else {
+                scene.objects.indices.extend(mesh.indices.iter().map(|i| i + base));
+            }
             let mut c = mesh.colors.clone();
             c.resize(mesh.positions.len(), [150, 145, 135]);
             // Textured triangles: the vertex colour is a multiplier for the texture (128 = x1).
@@ -668,7 +720,7 @@ impl Cache3D {
     /// variant, with each vertex coloured from its material's diffuse texture.
     fn object_mesh(&self, gd: &GameData, primitives_path: &str) -> Option<Mesh> {
         // Vertex-coloured only (prefabs have no atlas).
-        self.object_mesh_tex(gd, primitives_path).map(|(mut m, _, _)| {
+        self.object_mesh_tex(gd, primitives_path, None).map(|(mut m, _, _)| {
             m.corner_uv.clear();
             m.tri_tex.clear();
             m
@@ -678,7 +730,10 @@ impl Cache3D {
     /// Like `object_mesh`, plus per-corner UVs and per-triangle texture ids into the returned
     /// list of texture paths.
     /// Also returns, per texture, whether it is a rock texture (coloured by the map overview).
-    fn object_mesh_tex(&self, gd: &GameData, primitives_path: &str) -> Option<(Mesh, Vec<String>, Vec<bool>)> {
+    /// `parts`: for a destructible object, its parts' material names (`destructibles.xml`; empty =
+    /// breaks as a whole): then the rubble (`d_`) groups are kept too and every triangle is tagged
+    /// (`Mesh::tri_part`).
+    fn object_mesh_tex(&self, gd: &GameData, primitives_path: &str, parts: Option<&[String]>) -> Option<(Mesh, Vec<String>, Vec<bool>)> {
         let sections = parse_sections(&self.find_file(gd, &format!("{primitives_path}_processed"))?)?;
         let visual_path = primitives_path.trim_end_matches(".primitives").to_string() + ".visual_processed";
         let visual = self.find_file(gd, &visual_path).and_then(|b| super::pxml::parse(&b));
@@ -686,7 +741,7 @@ impl Cache3D {
         let mut tex_list: Vec<String> = Vec::new();
         let mut rock_tex: Vec<bool> = Vec::new();
         let mut mesh = Mesh::default();
-        let mut add = |sec: &super::models::Section, group: Option<usize>, tex: Option<(&super::dds::Image, u16)>| {
+        let mut add = |sec: &super::models::Section, group: Option<usize>, tex: Option<(&super::dds::Image, u16)>, part: u16| {
             let range = match group.and_then(|g| sec.groups.get(g)) {
                 Some(&(start, prims)) => start..(start + prims * 3).min(sec.indices.len()),
                 None => 0..sec.indices.len(),
@@ -707,6 +762,7 @@ impl Cache3D {
             let added = (mesh.indices.len() - tri_start) / 3;
             let id = tex.map(|t| t.1).unwrap_or(u16::MAX);
             mesh.tri_tex.extend(std::iter::repeat(id).take(added));
+            mesh.tri_part.extend(std::iter::repeat(part).take(added));
             // keep corners aligned with whole triangles
             mesh.indices.truncate(tri_start + added * 3);
             mesh.corner_uv.truncate(tri_start + added * 3);
@@ -721,9 +777,22 @@ impl Cache3D {
                     for pg in geom.children_named("primitiveGroup") {
                         let mat = pg.child("material");
                         let id = mat.and_then(|m| m.child_text("identifier")).unwrap_or("");
-                        if id.starts_with("d_") {
-                            continue; // pre-broken rubble shown only after destruction
+                        // Pre-broken rubble (`d_`): only for destructibles, shown once broken.
+                        if id.starts_with("d_") && parts.is_none() {
+                            continue;
                         }
+                        let part = match parts {
+                            None => 0,
+                            Some(names) => {
+                                let intact = id.strip_prefix("d_").map(|r| format!("n_{r}"));
+                                let module = names.iter().position(|n| n.as_str() == intact.as_deref().unwrap_or(id)).map_or(0, |k| (k + 1).min(0x7fff) as u16);
+                                if intact.is_some() {
+                                    0x8000 | module
+                                } else {
+                                    module
+                                }
+                            }
+                        };
                         let prop = |name: &str| {
                             mat.and_then(|m| m.children_named("property").find(|p| p.text() == name).and_then(|p| p.child_text("Texture")).map(str::to_string))
                         };
@@ -776,13 +845,13 @@ impl Cache3D {
                             let kids: Vec<String> = mat.map(|m| m.children.iter().map(|c| format!("{}={}", c.name, c.text().chars().take(80).collect::<String>())).collect()).unwrap_or_default();
                             eprintln!("NOTEX {visual_path} fx={fx} props={} kids={}", props.join(" "), kids.join(" "));
                         }
-                        add(sec, pg.text().parse().ok(), tex.as_ref().map(|t| (&t.0, t.1)));
+                        add(sec, pg.text().parse().ok(), tex.as_ref().map(|t| (&t.0, t.1)), part);
                     }
                 }
             }
             None => {
                 for sec in sections.values() {
-                    add(sec, None, None);
+                    add(sec, None, None, 0);
                 }
             }
         }

@@ -85,7 +85,7 @@ impl Assets for WebAssets {
                 });
                 let _ = wasm_bindgen_futures::JsFuture::from(p).await;
             }
-            let (terrain_name, scene_name) = (wp::terrain_asset(&req.map), wp::scene_asset(&req.map, req.gameplay_id));
+            let (terrain_name, scene_name) = (wp::terrain_asset(&req.map), wp::scene_asset(&req.map, req.mask));
             let mut names = vec![terrain_name.clone(), scene_name.clone()];
             names.extend(req.vehicle_types.iter().map(|vt| wp::tank_asset(vt)));
             names.extend(req.prefabs.iter().map(|pf| wp::prefab_asset(pf)));
@@ -97,6 +97,12 @@ impl Assets for WebAssets {
                         if let Some(b) = get(n).await {
                             got.insert(n.clone(), b);
                         }
+                    }
+                }
+                // Scene data from before it was keyed by visibility mask (until an app uploads the new one).
+                if !got.contains_key(&scene_name) {
+                    if let Some(b) = get(&wp::legacy_scene_asset(&req.map, req.gameplay_id)).await {
+                        got.insert(scene_name.clone(), b);
                     }
                 }
                 let map_there = got.contains_key(&terrain_name) && got.contains_key(&scene_name);

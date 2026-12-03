@@ -613,7 +613,7 @@ impl Worker {
         let gd = &engine.game;
         let mut wanted: Vec<(String, Box<dyn Fn() -> Option<Vec<u8>> + '_>)> = vec![
             (wp::terrain_asset(&b.map), Box::new(|| cache.terrain(gd, &b.map).map(|t| wp::terrain_pack(&t)))),
-            (wp::scene_asset(&b.map, b.gameplay_id), Box::new(|| cache.scene(gd, &b.map, b.gameplay_id).map(|s| wp::scene_pack(&s)))),
+            (wp::scene_asset(&b.map, b.scene_mask()), Box::new(|| cache.scene(gd, &b.map, b.scene_mask()).map(|s| wp::scene_pack(&s)))),
         ];
         let mut types: Vec<&String> = b.vehicles.values().map(|v| &v.vehicle_type).filter(|t| !t.is_empty()).collect();
         types.sort();

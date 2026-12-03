@@ -138,7 +138,7 @@ pub fn decode_mesh(b: &[u8]) -> Option<Mesh> {
         pt += get_varint(b, &mut at)?;
         tri_tex.push(pt as u16);
     }
-    Some(Mesh { positions, indices, colors, corner_uv, tri_tex })
+    Some(Mesh { positions, indices, colors, corner_uv, tri_tex, tri_part: Vec::new() })
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -153,6 +153,7 @@ struct ScenePack {
     #[serde(with = "wire::bytes")]
     atlas: Vec<u8>,
     atlas_grid: u32,
+    destructibles: Vec<[u32; 4]>,
 }
 
 pub fn scene_pack(sc: &MapScene) -> Vec<u8> {
@@ -164,6 +165,7 @@ pub fn scene_pack(sc: &MapScene) -> Vec<u8> {
         albedo_extent: sc.albedo_extent,
         atlas: sc.atlas.as_ref().map(tile_levels).unwrap_or_default(),
         atlas_grid: sc.atlas_grid,
+        destructibles: sc.destructibles.clone(),
     })
 }
 
@@ -176,6 +178,7 @@ pub fn decode_scene_pack(b: &[u8]) -> Option<MapScene> {
         albedo_extent: p.albedo_extent,
         atlas: (!p.atlas.is_empty()).then_some(p.atlas),
         atlas_grid: p.atlas_grid,
+        destructibles: p.destructibles,
     })
 }
 
@@ -257,7 +260,12 @@ pub fn decode_terrain_pack(b: &[u8]) -> Option<Terrain> {
 pub fn terrain_asset(map: &str) -> String {
     format!("t3d-{map}")
 }
-pub fn scene_asset(map: &str, gameplay_id: i32) -> String {
+/// Keyed by the battle's visibility mask (`Battle::scene_mask`).
+pub fn scene_asset(map: &str, mask: u32) -> String {
+    format!("s3d-{map}-m{mask:x}")
+}
+/// The name scene data had before it was keyed by visibility mask (no destructibles).
+pub fn legacy_scene_asset(map: &str, gameplay_id: i32) -> String {
     format!("s3d-{map}-{gameplay_id}")
 }
 pub fn tank_asset(vehicle_type: &str) -> String {
@@ -279,6 +287,7 @@ mod tests {
             colors: vec![[1, 2, 3], [4, 5, 6], [7, 8, 9], [9, 9, 9]],
             corner_uv: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0], [0.5, 1.0], [1.0, 0.0], [2.0, 2.0], [0.25, 0.0], [1.0, 0.0], [2.0, 2.0]],
             tri_tex: vec![3, 3, 7],
+            tri_part: Vec::new(),
         };
         let d = decode_mesh(&encode_mesh(&m)).unwrap();
         assert_eq!(d.indices, m.indices);
