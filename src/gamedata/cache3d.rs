@@ -16,7 +16,7 @@ use super::GameData;
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Version of the cached (and uploaded) 3D data; bumped whenever what is built changes.
-pub const FORMAT: u32 = 22;
+pub const FORMAT: u32 = 24;
 /// Keep every 4th height sample: 65 samples / 100 m -> 17 samples (6.25 m spacing).
 const TERRAIN_STEP: usize = 4;
 
@@ -736,28 +736,57 @@ impl Cache3D {
                 }
             }
         }
-        // .srt path -> local bounds (min, max); SRT header: 16 B version string, u32, then the box.
-        let mut bounds: HashMap<&str, Option<([f32; 3], [f32; 3])>> = HashMap::new();
+        // .srt path -> the species: bounds, shape (from its geometry), leaf and bark colours (the
+        // mean of its own textures).
+        struct Species {
+            min: [f32; 3],
+            max: [f32; 3],
+            shape: Option<super::srt::Envelope>,
+            leaf: Option<[f32; 3]>,
+            bark: Option<[f32; 3]>,
+        }
+        let mean_colour = |path: &str| -> Option<[f32; 3]> {
+            let d = self.find_file(gd, path).or_else(|| self.find_file(gd, &path.to_lowercase()))?;
+            let img = super::dds::decode(&d)?;
+            let (mut sum, mut n) = ([0f64; 3], 0f64);
+            for p in img.rgba.chunks_exact(4).step_by(3).filter(|p| p[3] >= 128) {
+                for k in 0..3 {
+                    sum[k] += p[k] as f64;
+                }
+                n += 1.0;
+            }
+            (n > 0.0).then(|| sum.map(|s| (s / n) as f32))
+        };
+        let mut species: HashMap<&str, Option<Species>> = HashMap::new();
         let first_index = scene.objects.indices.len() as u32;
         for (ti, tree) in space.trees.iter().enumerate() {
             let m = &tree.transform;
             if tree.mask & visibility == 0 || m[12] < bbox[0] - 10.0 || m[12] > bbox[2] + 10.0 || m[14] < bbox[1] - 10.0 || m[14] > bbox[3] + 10.0 {
                 continue;
             }
-            let b = *bounds.entry(tree.path.as_str()).or_insert_with(|| {
+            let sp = species.entry(tree.path.as_str()).or_insert_with(|| {
                 let d = self.find_file(gd, &tree.path).or_else(|| self.find_file(gd, &tree.path.to_lowercase()))?;
-                let f = |k: usize| d.get(20 + 4 * k..24 + 4 * k).map(|x| f32::from_le_bytes(x.try_into().unwrap()));
-                let (a, b) = ([f(0)?, f(1)?, f(2)?], [f(3)?, f(4)?, f(5)?]);
-                // (Some files have an axis the other way round.)
-                let (mn, mx) = ([0, 1, 2].map(|k| a[k].min(b[k])), [0, 1, 2].map(|k| a[k].max(b[k])));
-                (d.starts_with(b"SRT ") && mx[1] > 0.2 && mx[1] < 80.0 && mn.iter().zip(&mx).all(|(a, b)| b - a < 80.0)).then_some((mn, mx))
+                let srt = super::srt::parse(&d)?;
+                let h = srt.max[1];
+                // More detail for big trees than for bushes.
+                let (rings, sectors) = if h >= 8.0 { (5, 8) } else if h >= 3.0 { (4, 7) } else { (3, 5) };
+                let dir = tree.path.rsplit_once('/').map_or("", |d| d.0);
+                let (leaf, bark) = srt.leaf_and_bark();
+                Some(Species {
+                    min: srt.min,
+                    max: srt.max,
+                    shape: srt.envelope(rings, sectors),
+                    leaf: leaf.and_then(|t| mean_colour(&format!("{dir}/{t}"))),
+                    bark: bark.and_then(|t| mean_colour(&format!("{dir}/{t}"))),
+                })
             });
-            let Some((mn, mx)) = b else {
+            let Some(sp) = sp.as_ref() else {
                 if std::env::var_os("LIVEREPLAY_DEBUG_OBJECTS").is_some() {
                     eprintln!("TREEFAIL {}", tree.path);
                 }
                 continue;
             };
+            let (mn, mx) = (sp.min, sp.max);
             let p = tree.path.to_lowercase();
             let h = mx[1];
             let (cx, cz) = ((mn[0] + mx[0]) / 2.0, (mn[2] + mx[2]) / 2.0);
@@ -767,7 +796,12 @@ impl Cache3D {
             // Per-tree brightness variation (stable: hash of the index).
             let v = 0.85 + 0.3 * ((ti as u32).wrapping_mul(2654435761) >> 22) as f32 / 1024.0;
             let col = |c: [f32; 3], s: f32| c.map(|x| (x * v * s).clamp(0.0, 255.0) as u8);
-            let leaf = if p.contains("dry") || p.contains("dead") {
+            // Texture means are dull (unlit, mixed with twigs): more saturated, like the lit leaves.
+            let vivid = |c: [f32; 3]| {
+                let l = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+                c.map(|x| (l + (x - l) * 1.6).max(0.0))
+            };
+            let leaf = sp.leaf.map(vivid).unwrap_or(if p.contains("dry") || p.contains("dead") {
                 [120.0, 105.0, 60.0]
             } else if p.contains("sunflower") {
                 [120.0, 125.0, 45.0]
@@ -775,19 +809,52 @@ impl Cache3D {
                 [45.0, 70.0, 40.0]
             } else {
                 [70.0, 100.0, 45.0]
-            };
-            let bark = [80.0, 62.0, 45.0];
+            });
+            let bark = sp.bark.map(|c| c.map(|x| x * 0.75)).unwrap_or([80.0, 62.0, 45.0]);
             let mut pos: Vec<[f32; 3]> = Vec::new();
             let mut cols: Vec<[u8; 3]> = Vec::new();
             let mut idx: Vec<u32> = Vec::new();
+            // The shape from the tree's own geometry: rings around the trunk / crown, closed by
+            // the top point; leaf colour where it is wide, bark where it is only the trunk.
+            if let Some(env) = &sp.shape {
+                let s = env.sectors;
+                let mean = |k: usize| env.rings[k].1.iter().sum::<f32>() / s as f32;
+                let widest = (0..env.rings.len()).map(mean).fold(0.0, f32::max);
+                // Bark where the outline is narrow (a trunk); bushes are leafy down to the ground.
+                let leafy = |k: usize| mean(k) > widest * if k == 0 { 0.5 } else { 0.3 };
+                let n = env.rings.len();
+                for (k, (y, radii)) in env.rings.iter().enumerate() {
+                    let shade = 0.65 + 0.45 * k as f32 / (n - 1).max(1) as f32;
+                    let c = if leafy(k) { col(leaf, shade) } else { col(bark, 0.8) };
+                    for (i, rad) in radii.iter().enumerate() {
+                        let a = i as f32 * std::f32::consts::TAU / s as f32;
+                        pos.push([rad * a.cos(), *y, rad * a.sin()]);
+                        cols.push(c);
+                    }
+                }
+                pos.push(env.top);
+                cols.push(if leafy(n - 1) { col(leaf, 1.15) } else { col(bark, 0.9) });
+                for k in 0..n - 1 {
+                    for i in 0..s {
+                        let j = (i + 1) % s;
+                        let (a, b) = ((k * s) as u32, ((k + 1) * s) as u32);
+                        idx.extend([a + i as u32, a + j as u32, b + j as u32, a + i as u32, b + j as u32, b + i as u32]);
+                    }
+                }
+                let apex = (n * s) as u32;
+                let last = ((n - 1) * s) as u32;
+                for i in 0..s as u32 {
+                    idx.extend([apex, last + (i + 1) % s as u32, last + i]);
+                }
+            }
             let ring = |n: usize, y: f32, rad: f32, phase: f32| -> Vec<[f32; 3]> {
                 (0..n).map(|i| {
                     let a = (i as f32 + phase) * std::f32::consts::TAU / n as f32;
                     [cx + rad * a.cos(), y, cz + rad * a.sin()]
                 }).collect()
             };
-            // Trunk: a 3-sided prism.
-            if !bush {
+            // Without geometry: a simple shape from the bounds. Trunk: a 3-sided prism.
+            if sp.shape.is_none() && !bush {
                 let tr = (h * 0.02).clamp(0.12, 0.5);
                 let top = h * if conifer { 0.3 } else { 0.45 };
                 let base = pos.len() as u32;
@@ -806,7 +873,9 @@ impl Cache3D {
             }
             // Crown: a cone for conifers, a double pyramid (rough blob) otherwise.
             let base = pos.len() as u32;
-            if conifer {
+            if sp.shape.is_some() {
+                // (shape built above)
+            } else if conifer {
                 for q in ring(6, h * 0.2, r, ti as f32 * 0.37) {
                     pos.push(q);
                     cols.push(col(leaf, 0.75));
@@ -1041,7 +1110,7 @@ impl Cache3D {
                     if name.ends_with(".pkg") {
                         let hd = name.contains("_hd");
                         if let Ok(p) = Pkg::open(&e.path()) {
-                            for n in p.names().filter(|n| n.ends_with(".primitives_processed") || n.ends_with(".visual_processed") || n.ends_with(".prefab") || n.ends_with(".atlas_processed") || n.ends_with(".srt") || (n.ends_with(".dds") && (n.starts_with("content/") || n.starts_with("maps/landscape/")))) {
+                            for n in p.names().filter(|n| n.ends_with(".primitives_processed") || n.ends_with(".visual_processed") || n.ends_with(".prefab") || n.ends_with(".atlas_processed") || n.ends_with(".srt") || (n.ends_with(".dds") && (n.starts_with("content/") || n.starts_with("maps/landscape/") || n.starts_with("vegetation/")))) {
                                 let existing_is_hd = map.get(n).map(|v: &String| v.contains("_hd"));
                                 if existing_is_hd.is_none() || (existing_is_hd == Some(true) && !hd) {
                                     map.insert(n.clone(), name.clone());

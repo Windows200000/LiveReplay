@@ -10,6 +10,7 @@ pub mod models;
 pub mod pkg;
 pub mod pxml;
 pub mod space;
+pub mod srt;
 pub mod webpack;
 
 use std::collections::HashMap;

@@ -166,10 +166,14 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   before scenes were keyed by them) and showed an old one; the app now brings every uploaded battle up to date in the
   background (roster for the win rates, current 3D data), and re-sends 3D data whenever what it builds changed. In
   the game data (and the game's own minimap) the empty fenced yard right of the crossroads has no house.
-- R30 (user): trees and bushes much more accurate (shape and size, e.g. from the trees' collision data in the game
-  files, if the client has it). Status: in progress.
 
 ### Done
+- R30 (user): trees and bushes much more accurate (shape and size, e.g. from the trees' collision data in the game
+  files, if the client has it). The client has no separate collision shape for trees; each tree is now shaped from
+  its own SpeedTree geometry (`gamedata/srt.rs`): rings of radii in 8 directions from the ground to the top (90th
+  percentile of the leaves and branches, so single twigs don't stick out), bark-coloured where the outline is narrow
+  (trunks), coloured from the species' leaf and bark textures. Bushes are leafy to the ground, poplars narrow,
+  pines pointed, broad trees round, all at their true size.
 - R32 (user): touch controls (website and app on touch screens, shared code `viewer/touch.rs`): one finger moves
   the map, a pinch zooms, two fingers turn (twist) and tilt (move up / down) the 3D view, a long press or a double
   tap is the right-click (menu, or follow a tank). Gestures act on the view under the fingers (the corner minimap
