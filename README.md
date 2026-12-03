@@ -208,7 +208,8 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   roof piece it carries; at the end only wall debris lies on the ground.
 - R43 (user): trees fall and lie where they fell in the game. The server sends, per fallen tree, the direction it
   fell (u16, 0 = north; checked against the heading of the tank that pushed it over: 12 trees, within 5-40°) and
-  how far (the angle from upright: ~87° = on the ground, 30-60° when it leans on other trees). The tree is drawn
+  how far (the angle from upright: ~87° = all the way down when driven over, 30-60° when only grazed or tapped; the
+  game ignores collisions for falling trees). The tree is drawn
   tipped over around its base, falling within 1.6 s. Battles uploaded before this are sent again by the app (once)
   so their trees get the direction too.
 - R30 (user): trees and bushes much more accurate (shape and size, e.g. from the trees' collision data in the game

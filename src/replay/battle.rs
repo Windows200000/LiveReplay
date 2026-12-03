@@ -201,8 +201,8 @@ pub struct Destroyed {
     pub key: u32,
     pub kind: DestroyedKind,
     /// Building part (Module), fall direction (Column) or how far a tree fell (Tree: the angle
-    /// from upright it ends at, `extra / 255 * 2π - π`; ~87° = lying on the ground, less when
-    /// it leans on something), as the game sends it.
+    /// from upright it ends at, `extra / 255 * 2π - π`; ~87° = all the way down when driven
+    /// over, less when only grazed; collisions don't stop it), as the game sends it.
     pub extra: u8,
     /// Trees: the direction it fell (`fall / 65535 * 2π - π`; 0 = north, +90° = east).
     pub fall: Option<u16>,
