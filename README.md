@@ -166,8 +166,8 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
 - R26 (user): destructible buildings: pick a Prokhorovka battle with many shots into buildings and find out whether the
   replay records their destruction (then show it in 3D, also on the 2D map if useful). Status: open (not started).
 - R27 (user): replay management: select battles in the list (several at once) and delete them, with a popup holding
-  two checkboxes, "Local" and "Online" (either or both). The website gets replay management too (it has none yet):
-  delete your own online battles. Shared code for both. Status: open (not started).
+  two checkboxes, "Local" and "Online" (either or both). Desktop app only; the website keeps having no replay
+  management. Status: open (not started).
 - R28 (user): battle analysis from the user's own
   [wot-replay-winrate-analyzer](https://github.com/Windows200000/wot-replay-winrate-analyzer) (win rate of every tank
   the team played, for the battles a chosen player was in), improved in speed and in what it shows. Works on the
