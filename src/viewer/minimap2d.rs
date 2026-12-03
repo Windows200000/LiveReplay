@@ -123,6 +123,7 @@ pub struct Minimap2D {
     /// Zoom (1 = whole map) and the map point (0..1) at the centre of the view.
     zoom: f32,
     center: Vec2,
+    touch: super::touch::Touch,
 }
 
 /// Slightly richer colours than the raw texture (the game draws the minimap over the 3D scene).
@@ -144,7 +145,7 @@ fn grade(img: &Image) -> egui::ColorImage {
 
 impl Minimap2D {
     pub fn new(arena: ArenaDef, gameplay: GameplayDef, image: Option<Image>) -> Self {
-        Self { arena, gameplay, texture: None, image: image.as_ref().map(grade), layers: Vec::new(), zoom: 1.0, center: Vec2::splat(0.5) }
+        Self { arena, gameplay, texture: None, image: image.as_ref().map(grade), layers: Vec::new(), zoom: 1.0, center: Vec2::splat(0.5), touch: Default::default() }
     }
 
     /// Add random-event aftermath overlays (same size/placement as the minimap).
@@ -306,10 +307,36 @@ impl BattleView for Minimap2D {
                 self.center = clamp_center(self.zoom, self.center);
             }
         }
-        if response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) {
-            self.center = clamp_center(self.zoom, self.center - response.drag_delta() / (side * self.zoom));
+        // Touch: pinch zooms (around the fingers), one finger moves the big map (on the small
+        // corner map it moves the 3D camera, like a click), long press / double tap = right-click.
+        let g = self.touch.read(ui, &response);
+        let small_map = side < 300.0;
+        if g.touch && g.zoom != 1.0 && g.zoom > 0.0 {
+            let before = full(self.zoom, self.center);
+            let z = (self.zoom * g.zoom).clamp(1.0, 10.0);
+            if let Some(ptr) = ui.input(|i| i.multi_touch()).map(|m| m.center_pos) {
+                let u = (ptr - before.min) / before.width();
+                let min = ptr - u * (side * z);
+                self.center = (rect.center() - min) / (side * z);
+            }
+            self.zoom = z;
+            self.center = clamp_center(self.zoom, self.center);
         }
-        if response.double_clicked() {
+        let pan = if g.touch {
+            if small_map {
+                g.two_finger
+            } else {
+                g.pan + g.two_finger
+            }
+        } else if response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) {
+            response.drag_delta()
+        } else {
+            Vec2::ZERO
+        };
+        if pan != Vec2::ZERO {
+            self.center = clamp_center(self.zoom, self.center - pan / (side * self.zoom));
+        }
+        if response.double_clicked() && !g.touch {
             self.zoom = 1.0;
             self.center = Vec2::splat(0.5);
         }
@@ -506,7 +533,8 @@ impl BattleView for Minimap2D {
 
         out.hovered = best.map(|b| b.1);
         // Click or drag: the world position under the pointer (moves the 3D camera).
-        if response.clicked() || response.dragged_by(egui::PointerButton::Primary) {
+        let moves_camera = (response.clicked() && !g.suppress_click) || (response.dragged_by(egui::PointerButton::Primary) && (!g.touch || small_map) && g.zoom == 1.0);
+        if moves_camera {
             if let Some(pt) = response.interact_pointer_pos() {
                 let [x0, z0] = self.arena.bbox_min;
                 let [x1, z1] = self.arena.bbox_max;
@@ -515,14 +543,15 @@ impl BattleView for Minimap2D {
                 out.clicked_world = Some([x0 + u * (x1 - x0), z1 - v * (z1 - z0)]);
             }
         }
-        if response.clicked() {
+        if response.clicked() && !g.suppress_click {
             match out.hovered {
                 Some(id) => out.clicked_unit = Some(id),
                 None => out.clicked_empty = true,
             }
         }
-        if response.secondary_clicked() {
-            out.context_at = response.interact_pointer_pos();
+        let context = if response.secondary_clicked() { response.interact_pointer_pos() } else { g.context_at };
+        if context.is_some() {
+            out.context_at = context;
             out.follow_unit = out.hovered;
         }
         out

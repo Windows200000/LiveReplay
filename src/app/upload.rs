@@ -507,7 +507,7 @@ impl Worker {
         let version = api::asset_version(version);
         let version = version.as_str();
         for name in [api::map_asset(map), crate::net::ICONS_ASSET.to_string()] {
-            if self.voted(&name, version) || !self.checked.insert(name.clone()) {
+            if !self.checked.insert(name.clone()) {
                 continue;
             }
             let head = match Self::asset_head(&name) {
@@ -517,6 +517,10 @@ impl Worker {
                     return Err(err(e));
                 }
             };
+            // Voted for before and still served: nothing to do (a server that lost it gets it again).
+            if self.voted(&name, version) && head.is_some() {
+                continue;
+            }
             let body = if name == crate::net::ICONS_ASSET {
                 crate::net::encode_pack(&crate::net::icon_pack(&engine.game))
             } else {

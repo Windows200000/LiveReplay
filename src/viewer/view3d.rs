@@ -623,6 +623,7 @@ pub struct View3D {
     cam: Option<Camera>,
     /// Tank the camera follows (right-click a tank / "Follow" in its panel; panning stops it).
     follow: Option<i32>,
+    touch: super::touch::Touch,
 }
 
 impl View3D {
@@ -697,7 +698,7 @@ impl View3D {
             gl.prefab_data.push((i, obj_geom(&mesh, |p| p)));
             prefab_keys.insert(name, i);
         }
-        Self { terrain, tanks: keys, prefabs: prefab_keys, gun_len, gl: Arc::new(Mutex::new(gl)), obj_indices, destructibles, destroyed_shown: None, trees, cam: None, follow: None }
+        Self { terrain, tanks: keys, prefabs: prefab_keys, gun_len, gl: Arc::new(Mutex::new(gl)), obj_indices, destructibles, destroyed_shown: None, trees, cam: None, follow: None, touch: Default::default() }
     }
 
     /// Start the camera looking at a world position.
@@ -777,13 +778,22 @@ impl BattleView for View3D {
             let (target, yaw) = me.map(|u| (u.pos, u.yaw)).unwrap_or(([0.0; 3], 0.0));
             Camera { target, yaw, pitch: 0.75, dist: 220.0 }
         });
-        if response.dragged_by(egui::PointerButton::Primary) {
+        // Touch: one finger moves, two fingers turn (twist) and tilt (up / down), pinch zooms.
+        let g = self.touch.read(ui, &response);
+        if !g.touch && response.dragged_by(egui::PointerButton::Primary) {
             let d = response.drag_delta();
             cam.yaw += d.x * 0.008;
             cam.pitch = (cam.pitch + d.y * 0.006).clamp(0.06, 1.52);
         }
-        if response.dragged_by(egui::PointerButton::Secondary) {
-            let d = response.drag_delta();
+        if g.touch {
+            cam.yaw -= g.rotate;
+            cam.pitch = (cam.pitch + g.two_finger.y * 0.006).clamp(0.06, 1.52);
+            if g.zoom != 1.0 && g.zoom > 0.0 {
+                cam.dist = (cam.dist / g.zoom).clamp(12.0, 1800.0);
+            }
+        }
+        let pan = if g.touch { Some(g.pan) } else { response.dragged_by(egui::PointerButton::Secondary).then(|| response.drag_delta()) };
+        if let Some(d) = pan {
             // Panning stops following a tank.
             if d.length_sq() > 0.0 {
                 self.follow = None;
@@ -969,17 +979,19 @@ impl BattleView for View3D {
         }
         super::minimap2d::draw_labels(&painter, &placed, st, icon_r, &font, input.crit_icons);
         out.hovered = hovered_here;
-        if response.clicked() {
+        if response.clicked() && !g.suppress_click {
             match out.hovered {
                 Some(id) => out.clicked_unit = Some(id),
                 None => out.clicked_empty = true,
             }
         }
-        // Right-click (without dragging) on a tank: follow it; elsewhere: the map menu.
-        if response.secondary_clicked() {
+        // Right-click (without dragging), long press or double tap on a tank: follow it;
+        // elsewhere: the map menu.
+        let context = if response.secondary_clicked() { response.interact_pointer_pos() } else { g.context_at };
+        if let Some(p) = context {
             match out.hovered {
                 Some(id) => self.follow = Some(id),
-                None => out.context_at = response.interact_pointer_pos(),
+                None => out.context_at = Some(p),
             }
         }
         out

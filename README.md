@@ -168,10 +168,12 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   the game data (and the game's own minimap) the empty fenced yard right of the crossroads has no house.
 - R30 (user): trees and bushes much more accurate (shape and size, e.g. from the trees' collision data in the game
   files, if the client has it). Status: in progress.
-- R32 (user): touch controls on the website: pinch to zoom, one finger to move, two fingers to rotate, double tap or
-  long press for the right-click menu. Status: open.
 
 ### Done
+- R32 (user): touch controls (website and app on touch screens, shared code `viewer/touch.rs`): one finger moves
+  the map, a pinch zooms, two fingers turn (twist) and tilt (move up / down) the 3D view, a long press or a double
+  tap is the right-click (menu, or follow a tank). Gestures act on the view under the fingers (the corner minimap
+  over the 3D view takes its own); the browser's own pinch / double-tap zoom is off on the viewer.
 - R31 (user): destroyed buildings were hardly visible. Found with the battle with the most shots ending inside
   buildings (Contriver, 17.11.2026, house at 16,32 hit five times from 2:29): the replay's destruction events match
   the shots, but every building was drawn several times over, because space.bin lists a building as one model per

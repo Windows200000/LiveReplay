@@ -6,4 +6,5 @@ pub mod player;
 pub mod scene;
 pub mod settings;
 pub mod theme;
+pub mod touch;
 pub mod view3d;
