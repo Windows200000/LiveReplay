@@ -139,7 +139,10 @@ What's planned, what's done, and the project rules. Kept up to date with every c
 - Every push to main is a release (CI `publish` job): `Cargo.toml` sets major.minor, CI counts the last number up
   (one more than the newest `v<major.minor>.x` release) and builds the apps with that version, so their self-update
   finds it; the rolling pre-release `latest-build` is updated too.
-- Desktop app and website share every piece of code they can (viewer, 2D/3D players, list, stats, theme); only what really differs (file access vs. server requests, desktop-only actions, storage) is platform-specific.
+- Desktop app and website share every piece of code they can (viewer, 2D/3D players, list, stats, theme, layouts
+  such as the portrait / narrow arrangement, dialogs, analysis); only what really differs (file access vs. server
+  requests, desktop-only actions, storage) is platform-specific. Every new feature is built once, in the shared code,
+  for both (user).
 - After every push to `main`, check that the GitHub build (all six desktop builds, server and web) passes; a
   failed or cancelled job is fixed or re-run, never left.
 - Always merge finished work into `main` and push it (the user's server update script deploys `main`).
@@ -162,6 +165,14 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   21:14:08 and the others 09.-22.11.2026); find why (general fix, all maps). Status: open (not started).
 - R26 (user): destructible buildings: pick a Prokhorovka battle with many shots into buildings and find out whether the
   replay records their destruction (then show it in 3D, also on the 2D map if useful). Status: open (not started).
+- R27 (user): replay management: select battles in the list (several at once) and delete them, with a popup holding
+  two checkboxes, "Local" and "Online" (either or both). The website gets replay management too (it has none yet):
+  delete your own online battles. Shared code for both. Status: open (not started).
+- R28 (user): battle analysis from the user's own
+  [wot-replay-winrate-analyzer](https://github.com/Windows200000/wot-replay-winrate-analyzer) (win rate of every tank
+  the team played, for the battles a chosen player was in), improved in speed and in what it shows. Works on the
+  list's filtered battles; default filter: the last 2 weeks, Skirmish battles. Shared code for app and website.
+  Status: open (not started).
 
 ### Done
 - R21 (user): release 1.2 after a security check of everything since the first Reddit post; all GitHub builds must
