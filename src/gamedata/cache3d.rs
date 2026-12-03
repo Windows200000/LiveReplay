@@ -15,7 +15,8 @@ use super::pkg::Pkg;
 use super::GameData;
 
 #[cfg(not(target_arch = "wasm32"))]
-const FORMAT: u32 = 21;
+/// Version of the cached (and uploaded) 3D data; bumped whenever what is built changes.
+pub const FORMAT: u32 = 22;
 /// Keep every 4th height sample: 65 samples / 100 m -> 17 samples (6.25 m spacing).
 const TERRAIN_STEP: usize = 4;
 
@@ -565,7 +566,8 @@ impl Cache3D {
             let mesh = meshes.entry(*model).or_insert_with(|| {
                 let path = path.as_ref()?;
                 let parts = destr_models.get(&path.trim_end_matches(".primitives").to_lowercase()).map(Vec::as_slice);
-                let (mesh, tex_list, rock_tex) = self.object_mesh_tex(gd, path, parts)?;
+                let groups = space.model_groups.get(*model).map(Vec::as_slice).filter(|g| !g.is_empty());
+                let (mesh, tex_list, rock_tex) = self.object_mesh_tex(gd, path, parts, groups)?;
                 // local texture id -> atlas tile
                 let mut map = Vec::with_capacity(tex_list.len());
                 for tp in &tex_list {
@@ -847,7 +849,7 @@ impl Cache3D {
     /// variant, with each vertex coloured from its material's diffuse texture.
     fn object_mesh(&self, gd: &GameData, primitives_path: &str) -> Option<Mesh> {
         // Vertex-coloured only (prefabs have no atlas).
-        self.object_mesh_tex(gd, primitives_path, None).map(|(mut m, _, _)| {
+        self.object_mesh_tex(gd, primitives_path, None, None).map(|(mut m, _, _)| {
             m.corner_uv.clear();
             m.tri_tex.clear();
             m
@@ -860,7 +862,9 @@ impl Cache3D {
     /// `parts`: for a destructible object, its parts' material names (`destructibles.xml`; empty =
     /// breaks as a whole): then the rubble (`d_`) groups are kept too and every triangle is tagged
     /// (`Mesh::tri_part`).
-    fn object_mesh_tex(&self, gd: &GameData, primitives_path: &str, parts: Option<&[String]>) -> Option<(Mesh, Vec<String>, Vec<bool>)> {
+    /// `groups`: only these (index section, primitive group) are built: space.bin's models can be
+    /// pieces of one .primitives file (e.g. one per building part); None = all.
+    fn object_mesh_tex(&self, gd: &GameData, primitives_path: &str, parts: Option<&[String]>, groups: Option<&[(String, u32)]>) -> Option<(Mesh, Vec<String>, Vec<bool>)> {
         let sections = parse_sections(&self.find_file(gd, &format!("{primitives_path}_processed"))?)?;
         let visual_path = primitives_path.trim_end_matches(".primitives").to_string() + ".visual_processed";
         let visual = self.find_file(gd, &visual_path).and_then(|b| super::pxml::parse(&b));
@@ -894,6 +898,23 @@ impl Cache3D {
             mesh.indices.truncate(tri_start + added * 3);
             mesh.corner_uv.truncate(tri_start + added * 3);
         };
+        // With `groups`: the materials of the groups drawn, so the rubble (`d_x`) of a drawn part
+        // (`n_x`) comes along (the game swaps it in when the part breaks; no model draws it).
+        let listed = |prim: &str, g: Option<u32>| groups.map_or(true, |gs| g.is_some_and(|g| gs.iter().any(|(s, n)| *n == g && s.as_str() == prim.trim())));
+        let drawn: std::collections::HashSet<String> = match (&visual, groups) {
+            (Some(v), Some(_)) => v
+                .children_named("renderSet")
+                .filter_map(|rs| rs.child("geometry"))
+                .flat_map(|geom| {
+                    let prim = geom.child_text("primitive").unwrap_or("indices");
+                    geom.children_named("primitiveGroup")
+                        .filter(|pg| listed(prim, pg.text().trim().parse().ok()))
+                        .filter_map(|pg| pg.child("material")?.child_text("identifier").map(|s| s.trim().to_string()))
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+            _ => Default::default(),
+        };
         match visual {
             Some(v) => {
                 for rs in v.children_named("renderSet") {
@@ -902,8 +923,13 @@ impl Cache3D {
                     let prefix = prim.trim_end_matches("indices").to_string();
                     let Some(sec) = sections.get(&prefix).or_else(|| sections.get("")) else { continue };
                     for pg in geom.children_named("primitiveGroup") {
+                        let group: Option<u32> = pg.text().trim().parse().ok();
                         let mat = pg.child("material");
                         let id = mat.and_then(|m| m.child_text("identifier")).unwrap_or("");
+                        let rubble_of_drawn = id.strip_prefix("d_").is_some_and(|r| drawn.contains(&format!("n_{}", r.trim())));
+                        if !listed(prim, group) && !rubble_of_drawn {
+                            continue;
+                        }
                         // Pre-broken rubble (`d_`): only for destructibles, shown once broken.
                         if id.starts_with("d_") && parts.is_none() {
                             continue;
@@ -972,7 +998,7 @@ impl Cache3D {
                             let kids: Vec<String> = mat.map(|m| m.children.iter().map(|c| format!("{}={}", c.name, c.text().chars().take(80).collect::<String>())).collect()).unwrap_or_default();
                             eprintln!("NOTEX {visual_path} fx={fx} props={} kids={}", props.join(" "), kids.join(" "));
                         }
-                        add(sec, pg.text().parse().ok(), tex.as_ref().map(|t| (&t.0, t.1)), part);
+                        add(sec, group.map(|g| g as usize), tex.as_ref().map(|t| (&t.0, t.1)), part);
                     }
                 }
             }
@@ -1003,7 +1029,7 @@ impl Cache3D {
     }
 
     /// Which package holds each model file (built once per session).
-    fn find_file(&self, gd: &GameData, path: &str) -> Option<Vec<u8>> {
+    pub fn find_file(&self, gd: &GameData, path: &str) -> Option<Vec<u8>> {
         let mut idx = self.vehicle_index.lock().unwrap();
         if idx.is_none() {
             let mut map = HashMap::new();

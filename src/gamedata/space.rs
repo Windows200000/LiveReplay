@@ -15,6 +15,10 @@ pub struct Space {
     pub destructibles: HashMap<u32, Vec<DestructiblePart>>,
     /// Model primitives path (".primitives", without "_processed") and local bounds.
     pub models: Vec<(Option<String>, [f32; 3], [f32; 3])>,
+    /// Per model: what it draws at full detail, as (index section name, primitive group). Several
+    /// models can share one .primitives file, each drawing only some of its groups (a building
+    /// is one model per part). Empty: unknown, draw everything.
+    pub model_groups: Vec<Vec<(String, u32)>>,
     /// Water bodies: (min, max) boxes; the surface is at `min.y`.
     pub water: Vec<([f32; 3], [f32; 3])>,
     /// SpeedTrees (`SpTr`), indexed by `DestructiblePart::Tree`.
@@ -107,6 +111,26 @@ pub fn parse(b: &[u8]) -> Option<Space> {
             }
         }
     }
+    // Render items: array 0 = per model its LOD levels (first, last) into array 8; array 8 = per
+    // level its items (first, last) into array 9; array 9 = items (.., .., .., primitive group,
+    // vertices section key, indices section key, ..). Level 0 is full detail.
+    let mut model_groups = vec![Vec::new(); models.len()];
+    if let Some(&(off, size)) = sections.get("BSMO") {
+        let a = arrays(b, off, size);
+        if let (Some(&(8, nm, lods)), Some(&(8, nl, levels)), Some(&(28, ni, items))) = (a.first(), a.get(8), a.get(9)) {
+            for (i, out) in model_groups.iter_mut().enumerate().take(nm) {
+                let Some(lod0) = u32_at(lods, i * 8).map(|v| v as usize).filter(|&l| l < nl) else { continue };
+                let (Some(first), Some(last)) = (u32_at(levels, lod0 * 8), u32_at(levels, lod0 * 8 + 4)) else { continue };
+                for it in first as usize..=(last as usize).min(ni.saturating_sub(1)) {
+                    let (Some(group), Some(ikey)) = (u32_at(items, it * 28 + 12), u32_at(items, it * 28 + 20)) else { continue };
+                    // The key names "<model>.primitives/<section>": keep the section.
+                    if let Some(name) = strings.get(&ikey) {
+                        out.push((name.rsplit('/').next().unwrap_or(name).to_string(), group));
+                    }
+                }
+            }
+        }
+    }
 
     // Instances: array 0 = transforms, array 2 = game-mode mask, array 3 = (model index, flags).
     let mut instances = Vec::new();
@@ -182,7 +206,7 @@ pub fn parse(b: &[u8]) -> Option<Space> {
             }
         }
     }
-    Some(Space { instances, destructibles, models, water, trees })
+    Some(Space { instances, destructibles, models, model_groups, water, trees })
 }
 
 /// A placed SpeedTree (tree, bush, sunflowers, ...).

@@ -161,8 +161,22 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   that mask. For the Prokhorovka Skirmishes the server's mask is Encounter's, and with it the game itself hides the
   west village (it exists only in Onslaught); every other building there is drawn (checked against the Onslaught
   minimap). If something is still missing: where on the map (screenshot) and in which battle.
+- R29 (user): a building is still missing at https://wot.arne.my/b/nd8x28uaya?t=0.0&v=3d&cam=104.6,21.1,1.568,0.776,17.
+  Status: fixed, waiting for the user to check. The website had no 3D scene for that battle's map objects (uploaded
+  before scenes were keyed by them) and showed an old one; the app now brings every uploaded battle up to date in the
+  background (roster for the win rates, current 3D data), and re-sends 3D data whenever what it builds changed. In
+  the game data (and the game's own minimap) the empty fenced yard right of the crossroads has no house.
+- R30 (user): trees and bushes much more accurate (shape and size, e.g. from the trees' collision data in the game
+  files, if the client has it). Status: in progress.
+- R32 (user): touch controls on the website: pinch to zoom, one finger to move, two fingers to rotate, double tap or
+  long press for the right-click menu. Status: open.
 
 ### Done
+- R31 (user): destroyed buildings were hardly visible. Found with the battle with the most shots ending inside
+  buildings (Contriver, 17.11.2026, house at 16,32 hit five times from 2:29): the replay's destruction events match
+  the shots, but every building was drawn several times over, because space.bin lists a building as one model per
+  part, all sharing one .primitives file, and each was built from the whole file. Now each model builds only its own
+  primitive groups (space.bin's render items) plus its part's rubble, so broken parts (and whole houses) disappear.
 - R23 (user): better mobile website: on touch screens a strip at the bottom ("swipe up: more room · down: address
   bar") scrolls the page a little, so mobile browsers hide their address bar, and back to show it; the viewer always
   fills what is visible. In portrait (app and website, shared viewer) the team lists go below the map in two columns,

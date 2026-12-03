@@ -293,6 +293,11 @@ fn uploads_path() -> Option<PathBuf> {
     crate::dirs::config_dir().map(|d| d.join("uploads.json"))
 }
 
+/// Battles already brought up to date by `Worker::backfill`, per 3D format.
+fn backfill_path() -> Option<PathBuf> {
+    crate::dirs::config_dir().map(|d| d.join("backfilled.json"))
+}
+
 pub fn uploaded() -> HashMap<String, String> {
     uploads_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
@@ -634,9 +639,11 @@ impl Worker {
             wanted.push((wp::prefab_asset(pf), Box::new(move || cache.prefab(gd, pf).map(|m| wp::mesh_pack(&m)))));
         }
         // What the server lacks; announced first, so web viewers waiting for it show progress.
+        // A vote with this game version is not enough here: what the app builds changes with app
+        // updates (e.g. trees added), so the content is compared below.
         let mut todo = Vec::new();
         for (name, make) in wanted {
-            if self.checked.contains(&name) || self.voted(&name, version) {
+            if self.checked.contains(&name) {
                 continue;
             }
             let head = Self::asset_head(&name).map_err(err)?;
@@ -651,11 +658,55 @@ impl Worker {
         todo.sort_by_key(|t| t.2.is_some());
         for (name, make, head) in todo {
             if let Some(body) = make() {
-                self.sync_asset(&name, version, head, body)?;
+                // Already voted for exactly this content, and the server serves it: nothing to do.
+                let hash = crate::net::sha256_hex(&body);
+                let same = self.votes.get(&name).is_some_and(|(v, h)| v == version && *h == hash);
+                let served = head.as_ref().is_some_and(|(_, h)| *h == hash);
+                if !(same && served) {
+                    self.sync_asset(&name, version, head, body)?;
+                }
             }
             self.checked.insert(name);
         }
         Ok(())
+    }
+
+    /// Battles uploaded before the current 3D format (or before rosters were sent): sent again
+    /// through the "already on the server" path, which adds the roster and the current 3D data
+    /// (e.g. a scene the web viewer lacks for that battle's map objects). Once per battle and
+    /// format; stops when a battle starts.
+    fn backfill(&mut self, mine: &[BattleInfo]) {
+        let Some(path) = backfill_path() else { return };
+        let key = format!("{}", crate::gamedata::cache3d::FORMAT);
+        let mut done: HashMap<String, Vec<String>> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        done.retain(|k, _| *k == key);
+        let mut list = done.remove(&key).unwrap_or_default();
+        let dir = PathBuf::from(&self.cfg.replays_dir);
+        let on_server: HashSet<&str> = mine.iter().filter(|b| !b.live && b.size > 0).map(|b| b.file_name.as_str()).collect();
+        let todo: Vec<PathBuf> = uploaded()
+            .into_keys()
+            .filter(|f| on_server.contains(f.as_str()) && !list.contains(f))
+            .map(|f| dir.join(f))
+            .filter(|p| p.is_file())
+            .collect();
+        let n = todo.len();
+        for (i, p) in todo.into_iter().enumerate() {
+            // A battle is being recorded: the live upload comes first.
+            if std::fs::metadata(dir.join("temp.wotreplay")).is_ok_and(|m| m.len() > 0) {
+                break;
+            }
+            self.say(format!("Updating the website's data for uploaded battles ({}/{n})", i + 1));
+            if self.upload_replay(&p, None).is_ok() {
+                list.push(file_name(&p));
+                done.insert(key.clone(), list.clone());
+                if let Ok(b) = serde_json::to_vec(&done) {
+                    let _ = std::fs::write(&path, b);
+                }
+            }
+        }
+        if n > 0 {
+            self.say("Website data of uploaded battles is up to date");
+        }
     }
 
     fn live_tick(&mut self) -> Result<(), String> {
@@ -851,17 +902,17 @@ impl Worker {
             self.say(format!("Added win/loss and stats to {added} battles on the server"));
         }
         let todo = resync_matches(&mine, &local);
-        if todo.is_empty() {
-            return;
-        }
-        let n = todo.len();
-        let mut ok = 0;
-        for p in todo {
-            if self.upload_replay(&p, None).is_ok() {
-                ok += 1;
+        if !todo.is_empty() {
+            let n = todo.len();
+            let mut ok = 0;
+            for p in todo {
+                if self.upload_replay(&p, None).is_ok() {
+                    ok += 1;
+                }
             }
+            self.say(format!("Added the results of {ok} of {n} battles on the server that had none"));
         }
-        self.say(format!("Added the results of {ok} of {n} battles on the server that had none"));
+        self.backfill(&mine);
     }
 
     /// Battles uploaded without results: once the game has them (it writes them a while after
