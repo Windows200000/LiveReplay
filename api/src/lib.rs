@@ -9,6 +9,8 @@
 //! - `GET /api/battles?player=&page=&group=` -> [`BattleList`] (finished battles, newest first;
 //!   `group`: every upload of one battle)
 //! - `GET /api/battles/{id}` -> [`BattleInfo`]
+//! - `GET /api/analysis?player=NAME&days=N` -> list of [`AnalysisBattle`]: the finished battles (one per battle)
+//!   whose team lists include that player (any uploader), of the last N days (0 = all), newest first
 //! - `GET /api/battles/{id}/data?gen=G&from=N` -> frames from byte N (binary). Live battles need a
 //!   viewing code ([`CODES_HEADER`]) or the owner's key, of that player or of a teammate who
 //!   uploads the same battle (both uploads listing each other in [`NewBattle::allies`]). If `gen` is not current, everything is
@@ -163,6 +165,9 @@ pub struct NewBattle {
     pub vehicle_ids: Vec<i32>,
     /// Names of all players in the battle, so a player can have every battle with their name removed.
     pub players: Vec<String>,
+    /// Everyone in the battle with tank and team (win-rate analysis, see [`AnalysisBattle`]).
+    #[serde(default)]
+    pub roster: Vec<RosterPlayer>,
 }
 
 /// Everything the server keeps about one uploader (`GET /api/me`, GDPR access / portability).
@@ -284,3 +289,28 @@ pub fn map_asset(map: &str) -> String {
 pub fn valid_asset_name(n: &str) -> bool {
     !n.is_empty() && n.len() < 80 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
+
+/// A player in a battle: name, tank (display name) and team (1 or 2).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RosterPlayer {
+    pub name: String,
+    pub tank: String,
+    pub team: u8,
+}
+
+/// One battle for the win-rate analysis (`GET /api/analysis`; the desktop builds the same from its replays).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnalysisBattle {
+    /// As written by the game: "dd.mm.yyyy hh:mm:ss".
+    pub date: String,
+    pub map: String,
+    pub mode: String,
+    /// Winning team (1 or 2), 0 = draw, None = unknown (no results).
+    pub winner: Option<u8>,
+    pub roster: Vec<RosterPlayer>,
+}
+
+/// Most battles `GET /api/analysis` returns.
+pub const MAX_ANALYSIS: usize = 3000;

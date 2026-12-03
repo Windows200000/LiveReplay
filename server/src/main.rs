@@ -194,6 +194,9 @@ struct Stored {
     /// Unix seconds its uploader deleted it (0 = not deleted): hidden, erased later.
     #[serde(default)]
     deleted: u64,
+    /// Everyone in the battle with tank and team, as the uploader's app reported it (win-rate analysis).
+    #[serde(default)]
+    roster: Vec<livereplay_api::RosterPlayer>,
 }
 
 /// A website visitor signed in with Wargaming (see `wg`).
@@ -1357,6 +1360,7 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
             Reply::json(&forget_uploader(app, &mut app.st(), &owner, false))
         }
         (Method::Get, ["api", "battles"]) => list(app, rq, q, v),
+        (Method::Get, ["api", "analysis"]) => analysis(app, q, v),
         (Method::Get, ["api", "battles", id]) => {
             let found = {
                 let st = app.st();
@@ -1763,6 +1767,13 @@ fn new_battle(app: &App, rq: &mut Request, v: Visitor) -> Reply {
     let players: Vec<String> = nb.players.iter().filter(|p| valid_player(p)).map(|p| p.to_lowercase()).collect();
     nb.allies.truncate(100);
     let allies: Vec<String> = nb.allies.iter().filter(|p| valid_player(p)).map(|p| p.to_lowercase()).collect();
+    nb.roster.truncate(200);
+    let roster: Vec<livereplay_api::RosterPlayer> = nb
+        .roster
+        .iter()
+        .filter(|r| valid_player(&r.name) && (1..=2).contains(&r.team))
+        .map(|r| livereplay_api::RosterPlayer { name: r.name.clone(), tank: clean(&r.tank, 60), team: r.team })
+        .collect();
     let mut st = app.st();
     // The first key that uploads for a player name owns it.
     let claim = claim_key(&nb.realm, &nb.player);
@@ -1814,6 +1825,10 @@ fn new_battle(app: &App, rq: &mut Request, v: Visitor) -> Reply {
         }
         if s.allies.is_empty() && !allies.is_empty() {
             s.allies = allies.clone();
+            changed = true;
+        }
+        if s.roster.is_empty() && !roster.is_empty() {
+            s.roster = roster.clone();
             changed = true;
         }
         let s = s.clone();
@@ -1901,7 +1916,7 @@ fn new_battle(app: &App, rq: &mut Request, v: Visitor) -> Reply {
         }
         info.group = st.battles[&mate].info.group.clone();
     }
-    let s = Stored { info: Arc::new(info.clone()), owner, created: t, vehicle_ids: nb.vehicle_ids, players, arena_id: nb.arena_id, allies, deleted: 0 };
+    let s = Stored { info: Arc::new(info.clone()), owner, created: t, vehicle_ids: nb.vehicle_ids, players, arena_id: nb.arena_id, allies, deleted: 0, roster };
     app.save_battle(&s);
     st.battles.insert(id, s);
     Reply::json(&info)
@@ -2088,6 +2103,57 @@ fn is_live_info(i: &BattleInfo, t: u64) -> bool {
 
 fn info_live(i: &BattleInfo, t: u64) -> bool {
     i.live && t.saturating_sub(i.updated) < STALE_SECS
+}
+
+/// Win-rate analysis: the finished battles whose team lists include a player (whoever uploaded
+/// them), one per battle, newest first, with every player's tank and team and the winning team.
+fn analysis(app: &App, q: &str, v: Visitor) -> Reply {
+    let player = query(q, "player").unwrap_or_default().trim().to_lowercase();
+    if !valid_player(&player) {
+        return Reply::err(400, "player name missing");
+    }
+    let days = query(q, "days").and_then(|d| d.parse::<u64>().ok()).unwrap_or(0).min(100_000);
+    if !app.guard.heavy(v) {
+        return Reply::err(429, "too many searches, try again in a moment");
+    }
+    let t = now();
+    let since = if days == 0 { 0 } else { t.saturating_sub(days * 86400) };
+    let st = app.st();
+    let mut found: Vec<&Stored> = st
+        .battles
+        .values()
+        .filter(|s| s.created >= since && !info_live(&s.info, t) && s.roster.iter().any(|r| r.name.eq_ignore_ascii_case(&player)))
+        .collect();
+    found.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| a.info.id.cmp(&b.info.id)));
+    // One per battle (several players may have uploaded it): the first upload with a known result.
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for s in found {
+        let key = if s.arena_id != 0 { s.arena_id.to_string() } else if !s.info.group.is_empty() { s.info.group.clone() } else { s.info.id.clone() };
+        let team = s.roster.iter().find(|r| r.name.eq_ignore_ascii_case(&s.info.player)).map(|r| r.team);
+        let winner = match (s.info.outcome, team) {
+            (Some(1), Some(t)) => Some(t),
+            (Some(0), Some(t)) => Some(3 - t),
+            (Some(2), _) => Some(0),
+            _ => None,
+        };
+        if winner.is_none() && found_later_with_result(&st, s) {
+            continue;
+        }
+        if !seen.insert(key) {
+            continue;
+        }
+        out.push(livereplay_api::AnalysisBattle { date: s.info.date.clone(), map: s.info.map_display.clone(), mode: s.info.mode.clone(), winner, roster: s.roster.clone() });
+        if out.len() >= livereplay_api::MAX_ANALYSIS {
+            break;
+        }
+    }
+    Reply::json(&out)
+}
+
+/// Another upload of the same battle has the result (so that one is used instead).
+fn found_later_with_result(st: &State, s: &Stored) -> bool {
+    s.arena_id != 0 && st.battles.values().any(|o| o.arena_id == s.arena_id && o.info.id != s.info.id && o.info.outcome.is_some() && !o.roster.is_empty())
 }
 
 fn list(app: &App, rq: &Request, q: &str, v: Visitor) -> Reply {
@@ -2290,7 +2356,7 @@ mod tests {
 
     fn stored(id: &str, owner: &str, map: &str, tanks: &[i32], size: u64, created: u64) -> Stored {
         let info = Arc::new(BattleInfo { id: id.into(), player: "p".into(), map: map.into(), size, live: true, ..Default::default() });
-        Stored { info, owner: owner.into(), created, vehicle_ids: tanks.to_vec(), players: vec![], arena_id: 0, allies: vec![], deleted: 0 }
+        Stored { info, owner: owner.into(), created, vehicle_ids: tanks.to_vec(), players: vec![], arena_id: 0, allies: vec![], deleted: 0, roster: vec![] }
     }
 
     #[test]

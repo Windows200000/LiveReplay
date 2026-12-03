@@ -28,6 +28,10 @@ pub struct ReplayEntry {
     pub stats: Vec<i64>,
     pub server: String,
     pub version: String,
+    /// Everyone in the battle with tank and team (win-rate analysis).
+    pub roster: Vec<crate::net::api::RosterPlayer>,
+    /// Winning team (1 or 2), 0 = draw, None = unknown.
+    pub winner: Option<u8>,
 }
 
 /// Result columns after Damage, in the order of `ReplayEntry::stats` (the same as on the server).
@@ -174,7 +178,14 @@ pub fn live_entry(path: &Path, b: &crate::replay::battle::Battle, game: &GameDat
         stats: Vec::new(),
         server: b.server_realm.clone(),
         version: game.client_version(),
+        roster: b.vehicles.values().filter(|v| !v.name.is_empty()).map(|v| crate::net::api::RosterPlayer { name: v.name.clone(), tank: v.tank_name.clone(), team: v.team }).collect(),
+        winner: None,
     }
+}
+
+/// Today's date (local time).
+pub fn today() -> crate::viewer::battle_table::Day {
+    crate::viewer::battle_table::day_of(&local_date(std::time::SystemTime::now())).unwrap_or((2026, 1, 1))
 }
 
 /// "dd.mm.yyyy hh:mm:ss" in local time, like the game writes it.
@@ -254,7 +265,32 @@ pub fn summarize(path: &Path, game: Option<&GameData>) -> Option<ReplayEntry> {
         Some((d, o, s)) => (Some(d), o, s),
         None => (info.get("damageDealt").and_then(|v| v.as_i64()).filter(|&d| d > 0), None, Vec::new()),
     };
+    // Everyone's tank and team (start block), and the winning team from the player's result.
+    let roster: Vec<crate::net::api::RosterPlayer> = info
+        .get("vehicles")
+        .and_then(|v| v.as_object())
+        .map(|vs| {
+            vs.values()
+                .filter_map(|v| {
+                    let name = v.get("name")?.as_str()?.to_string();
+                    let vt = v.get("vehicleType").and_then(|x| x.as_str()).unwrap_or_default();
+                    let tank = game.and_then(|g| g.vehicle(vt)).map(|x| x.name).unwrap_or_else(|| vt.split(':').next_back().unwrap_or(vt).to_string());
+                    let team = v.get("team").and_then(|x| x.as_u64()).filter(|t| (1..=2).contains(t))? as u8;
+                    Some(crate::net::api::RosterPlayer { name, tank, team })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let my_team = roster.iter().find(|r| r.name == player_name).map(|r| r.team);
+    let winner = match (outcome, my_team) {
+        (Some(1), Some(t)) => Some(t),
+        (Some(0), Some(t)) => Some(3 - t),
+        (Some(2), _) => Some(0),
+        _ => None,
+    };
     Some(ReplayEntry {
+        roster,
+        winner,
         path: path.to_string_lossy().into_owned(),
         player_name,
         tank,
@@ -276,7 +312,7 @@ struct Index {
     files: HashMap<String, (u64, u64, ReplayEntry)>,
 }
 
-const INDEX_VERSION: u32 = 4;
+const INDEX_VERSION: u32 = 5;
 
 fn index_path() -> Option<PathBuf> {
     crate::dirs::config_dir().map(|d| d.join(format!("library-v{INDEX_VERSION}.json")))

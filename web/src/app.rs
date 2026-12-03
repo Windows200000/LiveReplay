@@ -197,6 +197,8 @@ enum Ev {
     Other(u64, String, Result<Reply, String>),
     /// The Wargaming sign-in of this browser.
     Session(Result<WebSession, String>),
+    /// Battles for the win-rate analysis (asked for this player and period).
+    Analysis(String, u32, Result<Vec<livereplay_api::AnalysisBattle>, String>),
 }
 
 /// A battle being watched: loads info, map and data, then keeps a live battle up to date.
@@ -293,6 +295,15 @@ pub struct WebApp {
     serial: u64,
     route: String,
     ctx: egui::Context,
+    /// Win-rate analysis (shared with the app): its window, the battles the server sent for
+    /// (player, days), loading, error.
+    analysis: livereplay::viewer::analysis::Analysis,
+    analysis_data: Vec<livereplay_api::AnalysisBattle>,
+    analysis_for: Option<(String, u32)>,
+    /// What to ask for (set when the player is confirmed or the period changes, not per keystroke).
+    analysis_want: Option<(String, u32)>,
+    analysis_loading: bool,
+    analysis_error: String,
 }
 
 impl WebApp {
@@ -362,6 +373,12 @@ impl WebApp {
             serial: 0,
             route: String::new(),
             ctx: cc.egui_ctx.clone(),
+            analysis: Default::default(),
+            analysis_data: Vec::new(),
+            analysis_for: None,
+            analysis_want: None,
+            analysis_loading: false,
+            analysis_error: String::new(),
         }
     }
 
@@ -480,6 +497,20 @@ impl WebApp {
     fn handle(&mut self, ctx: &egui::Context, ev: Ev) {
         let codes = self.codes_header();
         match ev {
+            Ev::Analysis(player, days, r) => {
+                self.analysis_loading = false;
+                match r {
+                    Ok(v) => {
+                        self.analysis_data = v;
+                        self.analysis_error.clear();
+                    }
+                    Err(e) => {
+                        self.analysis_data.clear();
+                        self.analysis_error = e;
+                    }
+                }
+                self.analysis_for = Some((player, days));
+            }
             Ev::Session(r) => {
                 let s = r.unwrap_or_default();
                 if s.player.is_empty() {
@@ -741,6 +772,10 @@ impl WebApp {
                 ui.heading(RichText::new("LiveReplay").strong());
                 ui.label(RichText::new("World of Tanks battles on the minimap").color(Color32::from_gray(150)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.selectable_label(self.analysis.open, "Win rates").on_hover_text("Win rate of every tank a player's team played, per teammate, enemy tank and map (default: the last 2 weeks of Skirmishes)").clicked() {
+                        self.analysis.open = !self.analysis.open;
+                    }
+                    ui.add_space(8.0);
                     ui.hyperlink_to("Privacy", "/privacy");
                     ui.hyperlink_to("Licences", "/licences");
                     ui.add_space(8.0);
@@ -909,6 +944,41 @@ impl WebApp {
         if self.filter_changed_at == Some(-1.0) {
             self.filter_changed_at = None;
             self.load_list(ctx);
+        }
+        self.analysis_window(ctx);
+    }
+
+    /// Win-rate analysis: the server sends the battles of the chosen player and period.
+    fn analysis_window(&mut self, ctx: &egui::Context) {
+        if !self.analysis.open {
+            return;
+        }
+        // First the signed-in player, else the name searched for in the list.
+        if self.analysis.player.trim().is_empty() {
+            let signed_in = self.wg.as_ref().map(|w| w.player.split_once(':').map(|(_, n)| n.to_string()).unwrap_or_default()).unwrap_or_default();
+            self.analysis.player = if signed_in.is_empty() { self.player.trim().to_string() } else { signed_in };
+        }
+        if self.analysis_want.is_none() && !self.analysis.player.trim().is_empty() {
+            self.analysis_want = Some((self.analysis.player.trim().to_string(), self.analysis.days));
+        }
+        if let Some(want) = self.analysis_want.clone().filter(|w| !self.analysis_loading && self.analysis_for.as_ref() != Some(w)) {
+            self.analysis_loading = true;
+            let url = format!("/api/analysis?player={}&days={}", js_sys::encode_uri_component(&want.0), want.1);
+            let (p, d) = want.clone();
+            fetch::get(ctx, url, String::new(), self.tx.clone(), move |r| {
+                Ev::Analysis(p, d, r.and_then(|r| if r.ok() { serde_json::from_slice(&r.body).map_err(|e| e.to_string()) } else { Err(r.text()) }))
+            });
+        }
+        let note = if self.analysis_error.is_empty() {
+            "Battles uploaded to this site (with LiveReplay 1.3 or newer) that the player was in, whoever uploaded them. Type a player name and press Enter.".to_string()
+        } else {
+            format!("Could not load: {}", self.analysis_error)
+        };
+        let data = std::mem::take(&mut self.analysis_data);
+        let changed = self.analysis.window(ctx, &data, None, &note, self.analysis_loading);
+        self.analysis_data = data;
+        if (changed.player || changed.days) && !self.analysis.player.trim().is_empty() {
+            self.analysis_want = Some((self.analysis.player.trim().to_string(), self.analysis.days));
         }
     }
 

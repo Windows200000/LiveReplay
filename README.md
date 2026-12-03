@@ -165,13 +165,21 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   that mask. For the Prokhorovka Skirmishes the server's mask is Encounter's, and with it the game itself hides the
   west village (it exists only in Onslaught); every other building there is drawn (checked against the Onslaught
   minimap). If something is still missing: where on the map (screenshot) and in which battle.
+
+### Done
 - R28 (user): battle analysis from the user's own
   [wot-replay-winrate-analyzer](https://github.com/Windows200000/wot-replay-winrate-analyzer) (win rate of every tank
   the team played, for the battles a chosen player was in), improved in speed and in what it shows. Works on the
   list's filtered battles; default filter: the last 2 weeks, Skirmish battles. Shared code for app and website.
-  Status: open (not started).
-
-### Done
+  Status: done: "Win rates" (app: top bar; website: top right) opens the same window on both (shared code). For a
+  player (default: the one seen most, on the website the signed-in one): battles, wins, losses, draws and win rate
+  with a 95% range (Wilson interval, so a few lucky battles don't look like a great tank), and tables for the team's
+  tanks (also how many per battle), the player's own tanks, each teammate, each enemy tank and each map; sortable,
+  a minimum number of battles, "Copy as text" for spreadsheets. Period (default last 2 weeks) and mode (default
+  Skirmish) can be changed. The app uses the replays its list shows, so the list's filters apply too; the summaries
+  (now with every player's tank and team) are cached, so it is instant instead of parsing every replay each time.
+  The website asks the server (`/api/analysis`), which finds the player in every uploaded battle's team list,
+  whoever uploaded it, once per battle; team lists are sent with uploads from this version on.
 - R27 (user): replay management: select battles in the list (several at once) and delete them, with a popup holding
   two checkboxes, "Local" and "Online" (either or both). Desktop app only; the website keeps having no replay
   management. Status: done: the list (shared table code) selects several rows with Ctrl-click, Shift-click (range)

@@ -546,6 +546,12 @@ impl Worker {
             players: b.vehicles.values().map(|v| v.name.clone()).filter(|n| !n.is_empty()).collect(),
             // Teammates: while live, a viewing code of this player also shows their viewpoints.
             allies: b.vehicles.values().filter(|v| v.team == b.recorder_team).map(|v| v.name.clone()).filter(|n| !n.is_empty()).collect(),
+            roster: b
+                .vehicles
+                .values()
+                .filter(|v| !v.name.is_empty())
+                .map(|v| crate::net::api::RosterPlayer { name: v.name.clone(), tank: v.tank_name.clone(), team: v.team })
+                .collect(),
         };
         post_json(&self.cfg.upload_key, "/api/battles", &nb)
     }

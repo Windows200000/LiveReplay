@@ -81,6 +81,9 @@ pub struct App {
     delete: Option<DeleteDialog>,
     /// Server deletions running in the background: their result message.
     delete_rx: Option<mpsc::Receiver<String>>,
+    /// Win-rate analysis window, and its battles (the list's shown rows) with what they were made from.
+    analysis: crate::viewer::analysis::Analysis,
+    analysis_data: (u64, Vec<crate::net::api::AnalysisBattle>),
 }
 
 struct DeleteDialog {
@@ -134,6 +137,8 @@ impl Default for App {
             hide_next: false,
             delete: None,
             delete_rx: None,
+            analysis: Default::default(),
+            analysis_data: (0, Vec::new()),
             tray_in_frames: 0,
             update_dismissed: None,
             tray_state: None,
@@ -364,6 +369,9 @@ impl App {
                     .clicked()
                 {
                     self.open_live();
+                }
+                if ui.selectable_label(self.analysis.open, "Win rates").on_hover_text("Win rate of every tank your team played, per teammate, enemy tank and map (the battles the list shows; default: the last 2 weeks of Skirmishes)").clicked() {
+                    self.analysis.open = !self.analysis.open;
                 }
                 ui.separator();
                 // The website: opened signed in (when this PC's name is proven); the plain address can be copied.
@@ -611,6 +619,32 @@ impl App {
             }
             None => {}
         }
+    }
+
+    /// Win-rate analysis of the battles the list shows (its filters apply too).
+    fn analysis_window(&mut self, ctx: &egui::Context) {
+        if !self.analysis.open {
+            return;
+        }
+        let shown: Vec<usize> = (0..self.entries.len()).filter(|&i| self.table.passes(&self.entries[i])).collect();
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for &i in &shown {
+                (&self.entries[i].path, self.entries[i].winner, self.entries[i].roster.len()).hash(&mut h);
+            }
+            h.finish()
+        };
+        if self.analysis_data.0 != key || self.analysis_data.1.is_empty() && !shown.is_empty() {
+            let data = shown
+                .iter()
+                .map(|&i| &self.entries[i])
+                .map(|e| crate::net::api::AnalysisBattle { date: e.date.clone(), map: e.map.clone(), mode: e.mode.clone(), winner: e.winner, roster: e.roster.clone() })
+                .collect();
+            self.analysis_data = (key, data);
+        }
+        let note = format!("From the {} replays the list shows (its filters apply too).{}", shown.len(), if self.scan.is_some() { " Reading the replays..." } else { "" });
+        self.analysis.window(ctx, &self.analysis_data.1, Some(library::today()), &note, self.scan.is_some());
     }
 
     /// The selected replays that pass the list's filters.
@@ -1472,5 +1506,6 @@ impl eframe::App for App {
         self.gate_window(ctx);
         self.consent_window(ctx);
         self.delete_window(ctx);
+        self.analysis_window(ctx);
     }
 }
