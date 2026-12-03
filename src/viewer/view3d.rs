@@ -691,9 +691,9 @@ pub struct View3D {
     /// Trees and bushes in the object indices (first, count; `MapScene::trees`).
     trees: [u32; 2],
     /// Tree ranges (first index) -> where the tree stands (render space).
-    tree_base: HashMap<u32, [f32; 3]>,
+    tree_base: HashMap<u32, [f32; 4]>,
     /// Fallen trees: (first index in the fallen-tree tail, count, base, direction, angle, when).
-    fallen: Vec<(i32, i32, [f32; 3], f32, f32, f32)>,
+    fallen: Vec<(i32, i32, [f32; 4], f32, f32, f32)>,
     cam: Option<Camera>,
     /// Tank the camera follows (right-click a tank / "Follow" in its panel; panning stops it).
     follow: Option<i32>,
@@ -753,7 +753,10 @@ impl View3D {
             let base: Vec<&[f32; 3]> = pts.iter().filter(|p| p[1] <= low + 0.3).collect();
             if !base.is_empty() {
                 let n = base.len() as f32;
-                tree_base.insert(r[1], [base.iter().map(|p| p[0]).sum::<f32>() / n, low, -base.iter().map(|p| p[2]).sum::<f32>() / n]);
+                let (bx, bz) = (base.iter().map(|p| p[0]).sum::<f32>() / n, base.iter().map(|p| p[2]).sum::<f32>() / n);
+                // How far the crown reaches out from the trunk (lying, the tree rests on it).
+                let reach = pts.iter().map(|p| ((p[0] - bx).powi(2) + (p[2] - bz).powi(2)).sqrt()).fold(0.0, f32::max);
+                tree_base.insert(r[1], [bx, low, -bz, reach]);
             }
         }
         let destructibles = map.destructibles;
@@ -1050,7 +1053,11 @@ impl BattleView for View3D {
                 }
                 // Render space: world (sin, cos) of the direction, z flipped.
                 let d = [dir.sin(), 0.0, -dir.cos()];
-                let m = mul(&translate(base), &mul(&rot_axis([d[2], 0.0, -d[0]], angle * k * k), &translate([-base[0], -base[1], -base[2]])));
+                // Turned around its base, it would lie half in the ground: lifted as it goes over
+                // so the crown rests on the ground.
+                let a = angle * k * k;
+                let lift = base[3] * 0.8 * a.sin();
+                let m = mul(&translate([base[0], base[1] + lift, base[2]]), &mul(&rot_axis([d[2], 0.0, -d[0]], a), &translate([-base[0], -base[1], -base[2]])));
                 (first, count, m)
             })
             .collect();

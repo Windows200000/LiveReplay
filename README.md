@@ -211,6 +211,14 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   game ignores collisions for falling trees). The tree is drawn
   tipped over around its base, falling within 1.6 s. Battles uploaded before this are sent again by the app (once)
   so their trees get the direction too.
+- R44 (user): the 3D viewer says next to the battle title that destroyed structures and greenery may not match the
+  game (shorter on narrow screens; details on hover). Desktop and web.
+- R45 (user): a knocked-over tree seemed to disappear (in Zen). Fallen trees are now raised by part of their crown's
+  reach as they tip, so they lie on the ground instead of sinking half into it. It falls properly in Firefox; the
+  user put the Zen case aside (maybe a cache issue there).
+- R46 (user): dead and dry bushes looked like rocks (grey-brown textures on the smooth shape). Dry, dead and autumn
+  plants are now straw-coloured and speckled. Battles already sent again for R43 only get the new 3D data (the
+  app's backfill now re-sends the battle itself only when what it reads from replays changes).
 - R30 (user): trees and bushes much more accurate (shape and size, e.g. from the trees' collision data in the game
   files, if the client has it). The client has no separate collision shape for trees; each tree is now shaped from
   its own SpeedTree geometry (`gamedata/srt.rs`): rings of radii in 8 directions from the ground to the top (90th

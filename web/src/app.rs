@@ -1048,6 +1048,7 @@ impl WebApp {
             ui.horizontal(|ui| {
                 back = ui.button("\u{2B05} Battles").clicked();
                 ui.label(&o.viewer.title);
+                o.viewer.nav_note(ui);
                 if !o.members.is_empty() {
                     ui.separator();
                     ui.label(RichText::new("Also recorded by:").color(Color32::from_gray(150)))

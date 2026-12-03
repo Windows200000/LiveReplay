@@ -16,7 +16,7 @@ use super::GameData;
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Version of the cached (and uploaded) 3D data; bumped whenever what is built changes.
-pub const FORMAT: u32 = 25;
+pub const FORMAT: u32 = 26;
 
 /// Building parts that fall with another one, from their names in `destructibles.xml`: the first
 /// number after the material is the part's id, any further numbers are the ids of the parts it
@@ -831,15 +831,22 @@ impl Cache3D {
                 let l = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
                 c.map(|x| (l + (x - l) * 1.6).max(0.0))
             };
-            let leaf = sp.leaf.map(vivid).unwrap_or(if p.contains("dry") || p.contains("dead") {
-                [120.0, 105.0, 60.0]
-            } else if p.contains("sunflower") {
+            // Dry and dead plants: their textures are grey-brown, which reads as rock on the smooth
+            // shape, so they are drawn straw-coloured and speckled, clearly still plants.
+            let dry = ["dry", "dead", "autumn"].iter().any(|k| p.contains(k));
+            const STRAW: [f32; 3] = [170.0, 132.0, 62.0];
+            let leaf = if dry {
+                let t = sp.leaf.unwrap_or(STRAW);
+                std::array::from_fn(|i| t[i] * 0.3 + STRAW[i] * 0.7)
+            } else {
+                sp.leaf.map(vivid).unwrap_or(if p.contains("sunflower") {
                 [120.0, 125.0, 45.0]
             } else if conifer {
                 [45.0, 70.0, 40.0]
             } else {
                 [70.0, 100.0, 45.0]
-            });
+            })
+            };
             let bark = sp.bark.map(|c| c.map(|x| x * 0.75)).unwrap_or([80.0, 62.0, 45.0]);
             let mut pos: Vec<[f32; 3]> = Vec::new();
             let mut cols: Vec<[u8; 3]> = Vec::new();
@@ -855,11 +862,12 @@ impl Cache3D {
                 let n = env.rings.len();
                 for (k, (y, radii)) in env.rings.iter().enumerate() {
                     let shade = 0.65 + 0.45 * k as f32 / (n - 1).max(1) as f32;
-                    let c = if leafy(k) { col(leaf, shade) } else { col(bark, 0.8) };
                     for (i, rad) in radii.iter().enumerate() {
                         let a = i as f32 * std::f32::consts::TAU / s as f32;
                         pos.push([rad * a.cos(), *y, rad * a.sin()]);
-                        cols.push(c);
+                        // Dry foliage speckled (twigs and gaps), unlike a rock's even surface.
+                        let speck = if dry { 0.7 + 0.5 * (((k * 7 + i * 13 + ti) as u32).wrapping_mul(2654435761) >> 24) as f32 / 256.0 } else { 1.0 };
+                        cols.push(if leafy(k) { col(leaf, shade * speck) } else { col(bark, 0.8) });
                     }
                 }
                 pos.push(env.top);

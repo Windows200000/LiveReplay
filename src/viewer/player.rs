@@ -751,6 +751,17 @@ impl ReplayViewer {
         self.loaded.as_ref().map(|l| self.t - l.battle.battle_start())
     }
 
+    /// In the bar above the viewer, after the battle's title (app and website): in 3D, a note that
+    /// broken buildings and trees are an approximation.
+    pub fn nav_note(&self, ui: &mut egui::Ui) {
+        if self.settings.view_3d && self.loaded.as_ref().is_some_and(|l| l.view3d.is_some()) {
+            ui.separator();
+            let text = if ui.available_width() >= 430.0 { "Destroyed structures and greenery may not match in-game behaviour" } else { "Destruction and greenery: approximate" };
+            ui.label(egui::RichText::new(text).small().color(egui::Color32::from_gray(140)))
+                .on_hover_text("Buildings, trees and bushes are simplified, and how they break or fall is reconstructed from what the replay records");
+        }
+    }
+
     /// Link to this battle at the current moment, with the view (2D/3D), selected tank and 3D camera.
     pub fn share_link(&self) -> Option<String> {
         let base = self.share_base.as_ref()?;

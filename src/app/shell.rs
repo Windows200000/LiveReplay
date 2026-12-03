@@ -1481,6 +1481,7 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     back |= ui.button("\u{2B05} Replays").clicked();
                     ui.label(&viewer.title);
+                    viewer.nav_note(ui);
                 });
             });
             viewer.ui(ui);

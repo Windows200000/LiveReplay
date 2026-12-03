@@ -622,6 +622,15 @@ impl Worker {
         Ok(id)
     }
 
+    /// Bring the server's 3D data for an uploaded battle up to date (the battle itself unchanged).
+    fn update_3d(&mut self, path: &Path) -> Result<(), String> {
+        let engine = self.engine()?;
+        let battle = Battle::load(path, &engine.game, &engine.defs).map_err(|e| e.to_string())?;
+        let version = super::library::summarize(path, Some(&engine.game)).map(|e| e.version).unwrap_or_default();
+        self.ensure_assets(&engine, &battle.map, &version)?;
+        self.ensure_3d(&engine, &battle, &version)
+    }
+
     /// Upload the web 3D packs (terrain, map objects for this mode, tanks, map-event prefabs)
     /// the server doesn't have yet for this client version.
     fn ensure_3d(&mut self, engine: &Engine, b: &Battle, version: &str) -> Result<(), String> {
@@ -689,6 +698,10 @@ impl Worker {
         // is sent again too.
         let key = format!("{}-{BATTLE_DATA}", crate::gamedata::cache3d::FORMAT);
         let mut done: HashMap<String, Vec<String>> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // Battles already sent again for this BATTLE_DATA (under an older 3D format): only
+        // their 3D data is brought up to date.
+        let suffix = format!("-{BATTLE_DATA}");
+        let sent: HashSet<String> = done.iter().filter(|(k, _)| **k != key && k.ends_with(&suffix)).flat_map(|(_, v)| v.iter().cloned()).collect();
         done.retain(|k, _| *k == key);
         let mut list = done.remove(&key).unwrap_or_default();
         let dir = PathBuf::from(&self.cfg.replays_dir);
@@ -706,8 +719,9 @@ impl Worker {
                 break;
             }
             self.say(format!("Updating the website's data for uploaded battles ({}/{n})", i + 1));
-            // Sent in full (battle data and 3D) under its id.
-            if self.upload_replay(&p, Some(id)).is_ok() {
+            // Sent in full (battle data and 3D) under its id, or only the 3D data.
+            let r = if sent.contains(&file_name(&p)) { self.update_3d(&p) } else { self.upload_replay(&p, Some(id)).map(|_| ()) };
+            if r.is_ok() {
                 list.push(file_name(&p));
                 done.insert(key.clone(), list.clone());
                 if let Ok(b) = serde_json::to_vec(&done) {
