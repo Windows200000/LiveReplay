@@ -40,6 +40,8 @@ directories = "6"
 # Uploads to the LiveReplay server (blocking, from background threads).
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 getrandom = "0.4"
+# Deleting replays from the list: into the Recycle Bin / Trash, not gone for good.
+trash = "5"
 
 # Tray icon (close to tray). Linux: StatusNotifier over D-Bus (no GTK needed).
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]

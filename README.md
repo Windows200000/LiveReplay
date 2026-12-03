@@ -165,9 +165,6 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   that mask. For the Prokhorovka Skirmishes the server's mask is Encounter's, and with it the game itself hides the
   west village (it exists only in Onslaught); every other building there is drawn (checked against the Onslaught
   minimap). If something is still missing: where on the map (screenshot) and in which battle.
-- R27 (user): replay management: select battles in the list (several at once) and delete them, with a popup holding
-  two checkboxes, "Local" and "Online" (either or both). Desktop app only; the website keeps having no replay
-  management. Status: open (not started).
 - R28 (user): battle analysis from the user's own
   [wot-replay-winrate-analyzer](https://github.com/Windows200000/wot-replay-winrate-analyzer) (win rate of every tank
   the team played, for the battles a chosen player was in), improved in speed and in what it shows. Works on the
@@ -175,6 +172,13 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   Status: open (not started).
 
 ### Done
+- R27 (user): replay management: select battles in the list (several at once) and delete them, with a popup holding
+  two checkboxes, "Local" and "Online" (either or both). Desktop app only; the website keeps having no replay
+  management. Status: done: the list (shared table code) selects several rows with Ctrl-click, Shift-click (range)
+  and Ctrl+A (all shown); right-click > "Delete the N selected replays...", the "Delete..." button or the Delete key
+  open the popup. Local moves the files into the Recycle Bin / Trash (not gone for good); Online deletes this PC's
+  uploads of them from the server (greyed out when none was uploaded, with a count when only some were). Right-click
+  also uploads the selected replays.
 - R24 (user): bushes and trees in the 3D view (from the game files, like the buildings), with a display setting to
   turn them on and off. Status: done: every SpeedTree placed in space.bin (`SpTr`: transform, `.srt` file, visibility
   mask) is drawn as a light low-poly shape (cone for conifers, trunk + crown for broadleaf trees, a blob for bushes,

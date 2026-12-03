@@ -77,6 +77,22 @@ pub struct App {
     /// Started with `--tray`: go there after this many frames (eframe shows the window itself
     /// after its first frame, which would undo it).
     tray_in_frames: u8,
+    /// Delete dialog open: the replays, and where to delete them (this PC / the server).
+    delete: Option<DeleteDialog>,
+    /// Server deletions running in the background: their result message.
+    delete_rx: Option<mpsc::Receiver<String>>,
+}
+
+struct DeleteDialog {
+    paths: Vec<String>,
+    local: bool,
+    online: bool,
+    /// How many of them this PC uploaded.
+    uploaded: usize,
+}
+
+fn file_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 enum CodeOp {
@@ -116,6 +132,8 @@ impl Default for App {
                 Updater::start(cfg.update_notify, cfg.auto_update && Updater::can_install(), Box::new(idle))
             },
             hide_next: false,
+            delete: None,
+            delete_rx: None,
             tray_in_frames: 0,
             update_dismissed: None,
             tray_state: None,
@@ -164,6 +182,7 @@ impl Default for App {
             table: {
                 let mut t = Table::default();
                 t.set_shown_names(&shown_columns);
+                t.multi_select = true;
                 t
             },
         }
@@ -175,8 +194,29 @@ impl App {
         self.scan = Some(library::scan(PathBuf::from(&self.cfg.replays_dir), self.cfg.game_dir.clone()));
     }
 
+    /// The selected replays by path (row indices change when the list is re-read or re-sorted).
+    fn keep_selection(&self) -> (Option<String>, Vec<String>) {
+        let path = |i: &usize| self.entries.get(*i).map(|e| e.path.clone());
+        (self.selected.as_ref().and_then(path), self.table.marked().iter().filter_map(path).collect())
+    }
+
+    fn restore_selection(&mut self, (sel, marked): (Option<String>, Vec<String>)) {
+        let pos: std::collections::HashMap<&str, usize> = self.entries.iter().enumerate().map(|(i, e)| (e.path.as_str(), i)).collect();
+        self.selected = sel.and_then(|p| pos.get(p.as_str()).copied());
+        let rows: Vec<usize> = marked.iter().filter_map(|p| pos.get(p.as_str()).copied()).collect();
+        self.table.set_selection(rows);
+    }
+
+    /// Replace the list (re-read), keeping the selection and the sort order.
+    fn set_entries(&mut self, entries: Vec<ReplayEntry>) {
+        let keep = self.keep_selection();
+        self.entries = entries;
+        self.sort_entries();
+        self.restore_selection(keep);
+    }
+
     fn sort_entries(&mut self) {
-        let keep = self.selected.and_then(|i| self.entries.get(i)).map(|e| e.path.clone());
+        let keep = self.keep_selection();
         let (col, desc) = self.sort;
         self.entries.sort_by(|a, b| {
             let primary = table::compare(a, b, col);
@@ -184,7 +224,7 @@ impl App {
             // Ties: newest first.
             primary.then_with(|| b.date_key().cmp(&a.date_key()))
         });
-        self.selected = keep.and_then(|p| self.entries.iter().position(|e| e.path == p));
+        self.restore_selection(keep);
     }
 
     fn engine_from_viewer(&mut self) {
@@ -298,8 +338,7 @@ impl App {
                 ScanEvent::Progress { done, total } => self.status = format!("Reading replays {done}/{total}"),
                 ScanEvent::Finished(entries) => {
                     self.status = format!("{} replays", entries.len());
-                    self.entries = entries;
-                    self.sort_entries();
+                    self.set_entries(entries);
                     self.scan = None;
                 }
             }
@@ -351,6 +390,12 @@ impl App {
                     }
                     if ui.add_enabled(chosen.is_some(), egui::Button::new("Open")).clicked() {
                         self.open_viewer(chosen.clone().unwrap());
+                    }
+                    let n = self.selected_paths().len();
+                    let label = if n > 1 { format!("Delete {n}...") } else { "Delete...".to_string() };
+                    let tip = "Delete the selected replays from this PC and / or the server (Ctrl-click / Shift-click selects several, Ctrl+A all shown)";
+                    if ui.add_enabled(n > 0, egui::Button::new(label)).on_hover_text(tip).clicked() {
+                        self.ask_delete(self.selected_paths());
                     }
                     let up = self.uploader.status.lock().unwrap().clone();
                     let line = if up.line.is_empty() { self.status.clone() } else { format!("{}   {}", self.status, up.line) };
@@ -437,13 +482,7 @@ impl App {
                     self.consent = Some(paths);
                 }
             }
-            Action::Other(Extra::DeleteUpload(path)) => {
-                let name = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                self.status = match upload::delete_upload(&self.cfg.upload_key, &name) {
-                    Ok(()) => "Deleted from the server".into(),
-                    Err(e) => format!("Delete failed: {e}"),
-                };
-            }
+            Action::Other(Extra::Delete(paths)) => self.ask_delete(paths),
             Action::Other(Extra::CopyLink(path)) => {
                 let name = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                 match upload::uploaded().get(&name) {
@@ -455,6 +494,14 @@ impl App {
                 }
             }
             Action::None => {}
+        }
+        // Delete key: ask how to delete the selected replays.
+        let typing = ctx.memory(|m| m.focused().is_some());
+        if self.delete.is_none() && !typing && ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
+            let paths = self.selected_paths();
+            if !paths.is_empty() {
+                self.ask_delete(paths);
+            }
         }
         let columns_now = self.table.shown_names();
         if columns_now != columns_before {
@@ -564,6 +611,129 @@ impl App {
             }
             None => {}
         }
+    }
+
+    /// The selected replays that pass the list's filters.
+    fn selected_paths(&self) -> Vec<String> {
+        self.table.selection(&self.entries, self.selected).into_iter().filter_map(|i| self.entries.get(i)).map(|e| e.path.clone()).collect()
+    }
+
+    fn ask_delete(&mut self, paths: Vec<String>) {
+        if !paths.is_empty() {
+            let up = upload::uploaded();
+            let uploaded = paths.iter().filter(|p| up.contains_key(&file_name(p))).count();
+            self.delete = Some(DeleteDialog { paths, local: true, online: false, uploaded });
+        }
+    }
+
+    /// Delete replays: from this PC (into the Recycle Bin) and / or from the server, as ticked.
+    fn delete_window(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.delete_rx {
+            match rx.try_recv() {
+                Ok(msg) => {
+                    self.status = msg;
+                    self.delete_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(300)),
+                Err(_) => self.delete_rx = None,
+            }
+        }
+        let Some(d) = &mut self.delete else { return };
+        let n = d.paths.len();
+        let bin = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
+        let site = upload::server_url().trim_start_matches("https://").trim_start_matches("http://").to_string();
+        let (mut go, mut cancel) = (false, false);
+        egui::Modal::new(egui::Id::unique("delete_replays")).show(ctx, |ui| {
+            ui.set_max_width(440.0);
+            ui.heading(if n == 1 { "Delete this replay?".to_string() } else { format!("Delete {n} replays?") });
+            if n == 1 {
+                ui.label(RichText::new(file_name(&d.paths[0])).small().color(Color32::from_gray(170)));
+            }
+            ui.add_space(8.0);
+            ui.checkbox(&mut d.local, "Local").on_hover_text(format!("The replay files on this PC (they go into the {bin})"));
+            ui.label(RichText::new(format!("    from this PC, into the {bin}")).small().color(Color32::from_gray(160)));
+            ui.add_space(4.0);
+            ui.add_enabled_ui(d.uploaded > 0 && self.delete_rx.is_none(), |ui| {
+                ui.checkbox(&mut d.online, "Online").on_hover_text(format!("Your uploads of these battles on {site}"));
+            });
+            let online_note = match d.uploaded {
+                0 if n == 1 => "    not uploaded from this PC".to_string(),
+                0 => "    none of them was uploaded from this PC".to_string(),
+                u if u == n => format!("    from {site}"),
+                u => format!("    from {site} ({u} of the {n} are uploaded)"),
+            };
+            ui.label(RichText::new(online_note).small().color(Color32::from_gray(160)));
+            if d.uploaded == 0 {
+                d.online = false;
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                cancel = ui.button("Cancel").clicked();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let red = Color32::from_rgb(200, 60, 55);
+                    let b = egui::Button::new(RichText::new("Delete").color(Color32::WHITE).strong()).fill(red).min_size(egui::vec2(100.0, 28.0));
+                    go = ui.add_enabled(d.local || d.online, b).clicked();
+                });
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if cancel {
+            self.delete = None;
+        }
+        if !go {
+            return;
+        }
+        let Some(d) = self.delete.take() else { return };
+        let mut msg = Vec::new();
+        if d.online {
+            let up = upload::uploaded();
+            let names: Vec<String> = d.paths.iter().map(|p| file_name(p)).filter(|f| up.contains_key(f)).collect();
+            let n_online = names.len();
+            let (tx, rx) = mpsc::channel();
+            let key = self.cfg.upload_key.clone();
+            std::thread::spawn(move || {
+                let mut errors = Vec::new();
+                let total = names.len();
+                for f in &names {
+                    if let Err(e) = upload::delete_upload(&key, f) {
+                        errors.push(e);
+                    }
+                }
+                let ok = total - errors.len();
+                let mut m = format!("Deleted {ok} of {total} from the server");
+                if let Some(e) = errors.first() {
+                    m += &format!(" (failed: {e})");
+                }
+                let _ = tx.send(m);
+            });
+            self.delete_rx = Some(rx);
+            msg.push(format!("Deleting {n_online} from the server..."));
+        }
+        if d.local {
+            let mut gone = std::collections::HashSet::new();
+            let mut error = None;
+            for p in &d.paths {
+                match trash::delete(p) {
+                    Ok(()) => {
+                        gone.insert(p.clone());
+                    }
+                    Err(e) => error = Some(e.to_string()),
+                }
+            }
+            let keep = self.keep_selection();
+            self.entries.retain(|e| !gone.contains(&e.path));
+            self.restore_selection(keep);
+            msg.insert(0, format!("Moved {} of {} replays into the {bin}", gone.len(), d.paths.len()));
+            if let Some(e) = error {
+                msg.push(format!("(failed: {e})"));
+            }
+            if self.scan.is_none() {
+                self.rescan();
+            }
+        }
+        self.status = msg.join("   ");
     }
 
     /// Asked once before anything is uploaded.
@@ -1301,5 +1471,6 @@ impl eframe::App for App {
         self.licences_window(ctx);
         self.gate_window(ctx);
         self.consent_window(ctx);
+        self.delete_window(ctx);
     }
 }

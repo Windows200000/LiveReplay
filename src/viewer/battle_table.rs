@@ -242,12 +242,36 @@ pub struct Table {
     pub click_opens: bool,
     /// Rows in their own (virtualised) vertical scroll area; else laid out in the parent.
     pub scroll_rows: bool,
+    /// Several rows can be selected: Ctrl-click adds / removes one, Shift-click a range, Ctrl+A all shown.
+    pub multi_select: bool,
+    /// The selected rows (with `multi_select`), and where a Shift-click range starts.
+    marked: BTreeSet<usize>,
+    anchor: Option<usize>,
 }
 
 impl Default for Table {
     fn default() -> Self {
-        Self { f: Filters::default(), shown: Vec::new(), menu_col: 0, player_label: COLUMNS[0], noun: "replays", click_opens: false, scroll_rows: true }
+        Self {
+            f: Filters::default(),
+            shown: Vec::new(),
+            menu_col: 0,
+            player_label: COLUMNS[0],
+            noun: "replays",
+            click_opens: false,
+            scroll_rows: true,
+            multi_select: false,
+            marked: BTreeSet::new(),
+            anchor: None,
+        }
     }
+}
+
+/// What a row's right-click menu acts on.
+pub struct RowMenu<'a> {
+    /// The rows shown (after filters), in display order.
+    pub visible: &'a [usize],
+    /// The selected rows that are shown (always includes the right-clicked row).
+    pub selected: &'a [usize],
 }
 
 pub enum Action<X> {
@@ -313,6 +337,23 @@ impl Table {
         true
     }
 
+    /// The selected rows that pass the filters (with `multi_select`; else just `selected`).
+    pub fn selection(&self, rows: &[impl BattleRow], selected: Option<usize>) -> Vec<usize> {
+        let v: Vec<usize> = if self.multi_select && !self.marked.is_empty() { self.marked.iter().copied().collect() } else { selected.into_iter().collect() };
+        v.into_iter().filter(|&i| rows.get(i).is_some_and(|r| self.passes(r))).collect()
+    }
+
+    /// All selected rows (also those hidden by filters).
+    pub fn marked(&self) -> &BTreeSet<usize> {
+        &self.marked
+    }
+
+    /// Replace the selection (e.g. after the rows were re-sorted).
+    pub fn set_selection(&mut self, rows: impl IntoIterator<Item = usize>) {
+        self.marked = rows.into_iter().collect();
+        self.anchor = None;
+    }
+
     pub fn is_shown(&self, c: usize) -> bool {
         self.shown.get(c).copied().unwrap_or_else(|| DEFAULT_SHOWN.contains(&c))
     }
@@ -368,7 +409,7 @@ impl Table {
     }
 
     /// The table. `menu` adds the caller's own items to a row's right-click menu: (ui, row index,
-    /// indices of the rows shown) -> an action.
+    /// the rows shown and selected) -> an action.
     pub fn show<T: BattleRow, X>(
         &mut self,
         ui: &mut egui::Ui,
@@ -376,10 +417,15 @@ impl Table {
         selected: &mut Option<usize>,
         sort: (usize, bool),
         icons: &theme::IconTextures,
-        mut menu: impl FnMut(&mut egui::Ui, usize, &[usize]) -> Option<X>,
+        mut menu: impl FnMut(&mut egui::Ui, usize, &RowMenu) -> Option<X>,
     ) -> Action<X> {
         let mut action = Action::None;
         let visible: Vec<usize> = (0..rows.len()).filter(|&i| self.passes(&rows[i])).collect();
+        self.marked.retain(|&i| i < rows.len());
+        // Ctrl+A: select every row shown (not while typing somewhere).
+        if self.multi_select && ui.memory(|m| m.focused().is_none()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+            self.marked = visible.iter().copied().collect();
+        }
 
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} of {} {}", visible.len(), rows.len(), self.noun)).color(theme::MUTED));
@@ -480,7 +526,7 @@ impl Table {
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, ROW_H), Sense::click());
                     let resp = if self.click_opens { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
                     let hovered = resp.hovered();
-                    let is_sel = *selected == Some(idx);
+                    let is_sel = *selected == Some(idx) && (self.marked.is_empty() || !self.multi_select) || self.marked.contains(&idx);
                     let p = ui.painter();
                     let bg = if is_sel {
                         theme::ACCENT.gamma_multiply(0.28)
@@ -527,6 +573,24 @@ impl Table {
                         x += widths[c];
                     }
                     if resp.clicked() {
+                        let m = ui.input(|i| i.modifiers);
+                        if self.multi_select && m.command {
+                            // Ctrl-click: add / remove this row (the single selection so far counts as selected).
+                            if self.marked.is_empty() {
+                                self.marked.extend(*selected);
+                            }
+                            if !self.marked.remove(&idx) {
+                                self.marked.insert(idx);
+                            }
+                            self.anchor = Some(idx);
+                        } else if self.multi_select && m.shift {
+                            // Shift-click: every row shown from the last clicked one to this one.
+                            let from = self.anchor.or(*selected).and_then(|a| visible.iter().position(|&v| v == a)).unwrap_or(vi);
+                            self.marked = visible[from.min(vi)..=from.max(vi)].iter().copied().collect();
+                        } else {
+                            self.marked = BTreeSet::from([idx]);
+                            self.anchor = Some(idx);
+                        }
                         *selected = Some(idx);
                         if self.click_opens {
                             action = Action::Open(idx);
@@ -537,8 +601,14 @@ impl Table {
                     }
                     if resp.secondary_clicked() {
                         self.menu_col = hovered_col.unwrap_or(0);
+                        // Right-click outside the selection: just this row.
+                        if !self.marked.contains(&idx) {
+                            self.marked = BTreeSet::from([idx]);
+                            self.anchor = Some(idx);
+                        }
                     }
                     let col = self.menu_col;
+                    let menu_rows: Vec<usize> = if self.marked.contains(&idx) { visible.iter().copied().filter(|i| self.marked.contains(i)).collect() } else { vec![idx] };
                     resp.context_menu(|ui| {
                         *selected = Some(idx);
                         let value = cell(info, col);
@@ -564,7 +634,7 @@ impl Table {
                             ui.close();
                         }
                         ui.separator();
-                        if let Some(x) = menu(ui, idx, &visible) {
+                        if let Some(x) = menu(ui, idx, &RowMenu { visible: &visible, selected: &menu_rows }) {
                             action = Action::Other(x);
                             ui.close();
                         }
