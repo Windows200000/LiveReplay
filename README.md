@@ -169,11 +169,10 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
 - R39 (user): in DuckDuckGo on phones the page scrolled while moving the 3D view or the battle list. Status: fixed
   again, waiting for the user to check. Stopping the touches' default wasn't enough; now the page can't scroll at
   all while a finger is on the viewer (it keeps its scroll position; the swipe strip works as before).
-- R35 (user): render the video again, with greenery on, but greenery hidden for the shell shot that follows (and
-  maybe at another spot). Status: waiting: only when the user says so (they use the PC over remote desktop, which
-  changes the monitor).
 
 ### Done
+- R35 (user): the showcase video rendered again (v3, not in the repo): greenery on in the 3D shots, off in the shot
+  that follows a shell; recorded with the tank outlines (R41).
 - R29 (user): a building seemed missing at https://wot.arne.my/b/nd8x28uaya?t=0.0&v=3d&cam=104.6,21.1,1.568,0.776,17.
   The website had no 3D scene for that battle's map objects and showed an old one; the app now brings every
   uploaded battle up to date in the background. In the game data (and the game's own minimap) the empty fenced yard
