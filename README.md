@@ -196,8 +196,21 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   1 m tall). Index lists now start at vertex 0 and end where a number jumps far above the highest so far; spruces
   now have their full crowns. The "rocks" driven through at 2:27 are frosted dwarf pines and dry bushes (1-2.5 m
   tall, ~3 m wide; there are no rock objects on that path), hidden now with Greenery off.
-- R41 (user): tanks always show through buildings, trees and hills: where something hides a tank, it is drawn
-  see-through in its colour.
+- R41 (user): tank outlines always show, also through buildings, trees and hills (only the outline, not the whole
+  tank see-through: that made it hard to tell whether a tank is behind something). All tank shapes are put in
+  front of everything (depth only), then each is drawn shifted by 2 px in eight directions just behind that: it
+  shows only as a line around the shapes, in the tank's colour.
+- R42 (user): a house at https://wot.arne.my/b/jvamf3kcqx?t=166.4&v=3d&cam=17.4,32.5,1.625,0.192,34 didn't fall
+  completely: all its walls and roof parts were broken, but the roof parts' broken versions hung in the air (a
+  part's broken version is the one for when it breaks in place, e.g. a shot roof on standing walls). A part brought
+  down by the part carrying it now leaves nothing where it was. Checked with the user's test battle (Prokhorovka
+  training, 03.12.2026): two roof pieces shot first stay as broken roof on the walls, each corner shot then drops the
+  roof piece it carries; at the end only wall debris lies on the ground.
+- R43 (user): trees fall and lie where they fell in the game. The server sends, per fallen tree, the direction it
+  fell (u16, 0 = north; checked against the heading of the tank that pushed it over: 12 trees, within 5-40°) and
+  how far (the angle from upright: ~87° = on the ground, 30-60° when it leans on other trees). The tree is drawn
+  tipped over around its base, falling within 1.6 s. Battles uploaded before this are sent again by the app (once)
+  so their trees get the direction too.
 - R30 (user): trees and bushes much more accurate (shape and size, e.g. from the trees' collision data in the game
   files, if the client has it). The client has no separate collision shape for trees; each tree is now shaped from
   its own SpeedTree geometry (`gamedata/srt.rs`): rings of radii in 8 directions from the ground to the top (90th

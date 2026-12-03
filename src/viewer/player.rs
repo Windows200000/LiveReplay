@@ -1252,6 +1252,7 @@ impl ReplayViewer {
             units: &units,
             scenario: &scenario,
             destroyed,
+            time: t,
             events: &events,
             shots: &shots,
             settings: self.settings.active(),

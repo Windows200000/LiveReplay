@@ -1280,13 +1280,16 @@ mod tests {
         // A chain: 1 carries 2, 2 carries 3.
         let chain: Vec<String> = ["n_stone0_1_2", "n_stone0_2_3", "n_stone0_3"].iter().map(|s| s.to_string()).collect();
         let key = 7;
+        // Intact parts 1..=3, then their broken versions.
         let mut ranges: Vec<[u32; 4]> = (1..=3).map(|p| [key, 100 * p, 30, p]).collect();
+        ranges.extend((1..=3).map(|p| [key, 1000 + 100 * p, 30, p | 0x8000]));
         ranges.extend(part_links(&chain).into_iter().map(|(a, b)| [key, a, 0, PART_LINK | b]));
-        // Part 1 broken (matKind 73 + index 0, flag bit 1).
-        let d = [Destroyed { t: 0.0, key, kind: DestroyedKind::Module, extra: 73 << 1 | 1 }];
-        assert_eq!(&destructible_visible(&d, &ranges)[..3], &[false, false, false]);
-        // Only the top part broken: the others stand.
-        let d = [Destroyed { t: 0.0, key, kind: DestroyedKind::Module, extra: 75 << 1 }];
-        assert_eq!(&destructible_visible(&d, &ranges)[..3], &[true, true, false]);
+        // Part 1 broken (matKind 73 + index 0, flag bit 1): its debris stays, the parts it
+        // carried fall (no debris up where they were).
+        let d = [Destroyed { t: 0.0, key, kind: DestroyedKind::Module, extra: 73 << 1 | 1, fall: None }];
+        assert_eq!(&destructible_visible(&d, &ranges)[..6], &[false, false, false, true, false, false]);
+        // Only the top part broken: the others stand, its debris is where it broke.
+        let d = [Destroyed { t: 0.0, key, kind: DestroyedKind::Module, extra: 75 << 1, fall: None }];
+        assert_eq!(&destructible_visible(&d, &ranges)[..6], &[true, true, false, false, false, true]);
     }
 }

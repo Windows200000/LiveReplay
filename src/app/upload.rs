@@ -293,6 +293,10 @@ fn uploads_path() -> Option<PathBuf> {
     crate::dirs::config_dir().map(|d| d.join("uploads.json"))
 }
 
+/// What the app reads from replays, for `Worker::backfill`: raised when uploaded battles should
+/// be sent again (2: trees' fall direction).
+const BATTLE_DATA: u32 = 2;
+
 /// Battles already brought up to date by `Worker::backfill`, per 3D format.
 fn backfill_path() -> Option<PathBuf> {
     crate::dirs::config_dir().map(|d| d.join("backfilled.json"))
@@ -681,26 +685,29 @@ impl Worker {
     /// format; stops when a battle starts.
     fn backfill(&mut self, mine: &[BattleInfo]) {
         let Some(path) = backfill_path() else { return };
-        let key = format!("{}", crate::gamedata::cache3d::FORMAT);
+        // Also when what the app reads from replays grows (BATTLE_DATA): then the battle itself
+        // is sent again too.
+        let key = format!("{}-{BATTLE_DATA}", crate::gamedata::cache3d::FORMAT);
         let mut done: HashMap<String, Vec<String>> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         done.retain(|k, _| *k == key);
         let mut list = done.remove(&key).unwrap_or_default();
         let dir = PathBuf::from(&self.cfg.replays_dir);
         let on_server: HashSet<&str> = mine.iter().filter(|b| !b.live && b.size > 0).map(|b| b.file_name.as_str()).collect();
-        let todo: Vec<PathBuf> = uploaded()
-            .into_keys()
-            .filter(|f| on_server.contains(f.as_str()) && !list.contains(f))
-            .map(|f| dir.join(f))
-            .filter(|p| p.is_file())
+        let todo: Vec<(PathBuf, String)> = uploaded()
+            .into_iter()
+            .filter(|(f, _)| on_server.contains(f.as_str()) && !list.contains(f))
+            .map(|(f, id)| (dir.join(f), id))
+            .filter(|(p, _)| p.is_file())
             .collect();
         let n = todo.len();
-        for (i, p) in todo.into_iter().enumerate() {
+        for (i, (p, id)) in todo.into_iter().enumerate() {
             // A battle is being recorded: the live upload comes first.
             if std::fs::metadata(dir.join("temp.wotreplay")).is_ok_and(|m| m.len() > 0) {
                 break;
             }
             self.say(format!("Updating the website's data for uploaded battles ({}/{n})", i + 1));
-            if self.upload_replay(&p, None).is_ok() {
+            // Sent in full (battle data and 3D) under its id.
+            if self.upload_replay(&p, Some(id)).is_ok() {
                 list.push(file_name(&p));
                 done.insert(key.clone(), list.clone());
                 if let Ok(b) = serde_json::to_vec(&done) {

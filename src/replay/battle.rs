@@ -200,8 +200,21 @@ pub struct Destroyed {
     pub t: f32,
     pub key: u32,
     pub kind: DestroyedKind,
-    /// Building part (Module) or fall direction (Column / Tree), as the game sends it.
+    /// Building part (Module), fall direction (Column) or how far a tree fell (Tree: the angle
+    /// from upright it ends at, `extra / 255 * 2π - π`; ~87° = lying on the ground, less when
+    /// it leans on something), as the game sends it.
     pub extra: u8,
+    /// Trees: the direction it fell (`fall / 65535 * 2π - π`; 0 = north, +90° = east).
+    pub fall: Option<u16>,
+}
+
+impl Destroyed {
+    /// A fallen tree: (fall direction, angle from upright) in radians, like tank yaw.
+    pub fn tree_fall(&self) -> Option<(f32, f32)> {
+        use std::f32::consts::{PI, TAU};
+        let f = self.fall.filter(|_| self.kind == DestroyedKind::Tree)?;
+        Some((f as f32 / 65535.0 * TAU - PI, (self.extra as f32 / 255.0 * TAU - PI).clamp(0.0, PI / 2.0)))
+    }
 }
 
 /// First material kind of building parts: a destroyed part is sent as (kind << 1 | flag), kind =
@@ -236,16 +249,18 @@ pub fn destructible_visible(destroyed: &[Destroyed], ranges: &[[u32; 4]]) -> Vec
         }
     }
     // Parts carried by broken ones fall too (links: [key, carrier, 0, PART_LINK | carried]),
-    // also down a chain.
+    // also down a chain. A fallen part is gone: its broken version is the one for when it breaks
+    // in place (e.g. a shot roof on standing walls) and would hang in the air.
     let links: Vec<(u32, u32, u32)> = ranges.iter().filter(|r| r[3] & PART_LINK != 0).map(|r| (r[0], r[1], r[3] & !PART_LINK)).collect();
+    let mut fallen = std::collections::HashSet::new();
     loop {
-        let before = parts.len();
+        let before = fallen.len();
         for &(key, carrier, carried) in &links {
-            if parts.contains(&(key, carrier)) {
-                parts.insert((key, carried));
+            if parts.contains(&(key, carrier)) || fallen.contains(&(key, carrier)) {
+                fallen.insert((key, carried));
             }
         }
-        if parts.len() == before {
+        if fallen.len() == before {
             break;
         }
     }
@@ -257,6 +272,9 @@ pub fn destructible_visible(destroyed: &[Destroyed], ranges: &[[u32; 4]]) -> Vec
             }
             let rubble = part & 0x8000 != 0;
             let k = part & 0x7fff;
+            if k > 0 && fallen.contains(&(key, k)) {
+                return false;
+            }
             let broken = whole.contains(&key) || (k > 0 && parts.contains(&(key, k)));
             broken == rubble
         })
@@ -635,7 +653,9 @@ impl Battle {
             // A building part is told apart by its module byte; anything else breaks once.
             let part = if kind == DestroyedKind::Module { v[2] } else { 0 };
             if destr_seen.insert((key, kind, part)) {
-                b.destroyed.push(Destroyed { t, key, kind, extra: v[2] });
+                // Trees: index, how far it fell, direction (u16 LE).
+                let fall = (kind == DestroyedKind::Tree && v.len() >= 5).then(|| u16::from_le_bytes([v[3], v[4]]));
+                b.destroyed.push(Destroyed { t, key, kind, extra: v[2], fall });
             }
         };
         let m_update_arena = avatar.and_then(|a| a.method_index("updateArena"));

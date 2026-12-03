@@ -70,6 +70,22 @@ fn translate(t: [f32; 3]) -> Mat4 {
     [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, t[0], t[1], t[2], 1.0]
 }
 /// Rotation about +y in WoT's left-handed space: local forward (0,0,1) -> (sin a, 0, cos a).
+/// How long a tree takes to fall (s).
+const FALL_SECONDS: f32 = 1.6;
+
+/// Rotation by `a` radians around the unit `axis` (right-handed).
+fn rot_axis(axis: [f32; 3], a: f32) -> Mat4 {
+    let [x, y, z] = axis;
+    let (s, c) = a.sin_cos();
+    let t = 1.0 - c;
+    [
+        t * x * x + c, t * x * y + s * z, t * x * z - s * y, 0.0,
+        t * x * y - s * z, t * y * y + c, t * y * z + s * x, 0.0,
+        t * x * z + s * y, t * y * z - s * x, t * z * z + c, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
 fn rot_y(a: f32) -> Mat4 {
     let (s, c) = a.sin_cos();
     [c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0]
@@ -117,6 +133,8 @@ struct FrameDraw {
     lines: Vec<f32>,
     /// No textures: grey ground/objects, faint blue water.
     plain: bool,
+    /// Fallen trees: (first index in the objects' fallen-tree tail, index count, model matrix).
+    fallen: Vec<(i32, i32, Mat4)>,
 }
 
 /// Static scene data waiting to be uploaded.
@@ -227,6 +245,9 @@ struct Gl {
     /// Pixels per atlas tile (smaller in the web packs).
     atlas_tile_px: f32,
     objects: Option<(glow::VertexArray, i32)>,
+    /// Indices of the map objects themselves; after them, room for fallen trees (drawn one by
+    /// one, tipped over).
+    objects_main: i32,
     /// New object index list to upload (destroyed objects collapsed, rubble shown).
     objects_update: Option<Vec<u32>>,
     water: Option<(glow::VertexArray, i32)>,
@@ -263,17 +284,18 @@ void main(){
 }"#;
 const MESH_VS: &str = r#"
 layout(location=0) in vec3 a_pos; layout(location=1) in vec3 a_n;
-uniform mat4 u_vp; uniform mat4 u_m; uniform float u_pull; out vec3 v_n;
+uniform mat4 u_vp; uniform mat4 u_m; uniform vec3 u_outline; out vec3 v_n;
 void main(){
   v_n=mat3(u_m)*a_n; vec4 p=u_vp*u_m*vec4(a_pos,1.0);
-  // u_pull: depth as if this many metres closer (same place on screen).
-  if (u_pull > 0.0) { float w=max(p.w-u_pull, 0.05); p.z=(p.z-u_pull)/w*p.w; }
+  // Outline passes (u_outline.z: 1 = the shape in front of everything, 2 = the same shifted by
+  // u_outline.xy on screen, just behind that).
+  if (u_outline.z > 0.5) { p.xy += u_outline.xy * p.w; p.z = (u_outline.z > 1.5 ? -0.99 : -0.999) * p.w; }
   gl_Position=p;
 }"#;
 const MESH_FS: &str = r#"
-in vec3 v_n; uniform vec4 u_color; out vec4 o;
+in vec3 v_n; uniform vec4 u_color; uniform vec3 u_outline; out vec4 o;
 void main(){
-  float l = 0.4 + 0.7*abs(dot(normalize(v_n), normalize(vec3(-0.4,0.85,-0.35))));
+  float l = u_outline.z > 0.5 ? 1.0 : 0.4 + 0.7*abs(dot(normalize(v_n), normalize(vec3(-0.4,0.85,-0.35))));
   o = vec4(u_color.rgb*l, u_color.a);
 }"#;
 const OBJ_VS: &str = r#"
@@ -455,7 +477,13 @@ impl Gl {
             if let Some((vao, n)) = self.objects {
                 gl.uniform_matrix_4_f32_slice(um.as_ref(), false, &translate([0.0; 3]));
                 gl.bind_vertex_array(Some(vao));
-                gl.draw_elements(glow::TRIANGLES, n, glow::UNSIGNED_INT, 0);
+                gl.draw_elements(glow::TRIANGLES, self.objects_main.clamp(0, n), glow::UNSIGNED_INT, 0);
+                for (first, count, m) in &f.fallen {
+                    if first + count <= n {
+                        gl.uniform_matrix_4_f32_slice(um.as_ref(), false, m);
+                        gl.draw_elements(glow::TRIANGLES, *count, glow::UNSIGNED_INT, first * 4);
+                    }
+                }
             }
             // Map-event states (intact before the event, destroyed after).
             for (key, m) in &f.prefabs {
@@ -473,24 +501,7 @@ impl Gl {
             let uc = gl.get_uniform_location(p, "u_color");
             gl.enable(glow::BLEND);
             gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-            let pull = gl.get_uniform_location(p, "u_pull");
-            // Tanks hidden behind buildings, trees or hills: see-through in their colour (only
-            // where something is in front by more than a little, so the ground at the tracks
-            // stays clear). The normal pass below covers the visible parts.
-            gl.depth_func(glow::GREATER);
-            gl.depth_mask(false);
-            gl.uniform_1_f32(pull.as_ref(), 1.5);
-            for (key, m, c) in &f.meshes {
-                if let Some((vao, n)) = self.meshes.get(key) {
-                    gl.uniform_matrix_4_f32_slice(um.as_ref(), false, m);
-                    gl.uniform_4_f32(uc.as_ref(), c[0], c[1], c[2], c[3] * 0.45);
-                    gl.bind_vertex_array(Some(*vao));
-                    gl.draw_arrays(glow::TRIANGLES, 0, *n);
-                }
-            }
-            gl.uniform_1_f32(pull.as_ref(), 0.0);
-            gl.depth_func(glow::LEQUAL);
-            gl.depth_mask(true);
+            gl.uniform_3_f32(gl.get_uniform_location(p, "u_outline").as_ref(), 0.0, 0.0, 0.0);
             for (key, m, c) in &f.meshes {
                 if let Some((vao, n)) = self.meshes.get(key) {
                     gl.uniform_matrix_4_f32_slice(um.as_ref(), false, m);
@@ -520,6 +531,42 @@ impl Gl {
             gl.bind_buffer(glow::ARRAY_BUFFER, self.line_vbo);
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&f.lines), glow::STREAM_DRAW);
             gl.draw_arrays(glow::LINES, 0, (f.lines.len() / 7) as i32);
+        }
+        // Tank outlines, over everything (also through buildings, trees and hills): all tank
+        // shapes go in front of everything (depth only), then each is drawn shifted a little in
+        // eight directions just behind that, which shows only around the shapes. Last: it
+        // leaves the depth of the tanks at the front.
+        if let (Some(p), false) = (self.mesh_prog, f.meshes.is_empty()) {
+            gl.use_program(Some(p));
+            gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_vp").as_ref(), false, &f.view_proj);
+            let (um, uc, uo) = (gl.get_uniform_location(p, "u_m"), gl.get_uniform_location(p, "u_color"), gl.get_uniform_location(p, "u_outline"));
+            let draw = |gl: &glow::Context| {
+                for (key, m, c) in &f.meshes {
+                    if let Some((vao, n)) = self.meshes.get(key) {
+                        gl.uniform_matrix_4_f32_slice(um.as_ref(), false, m);
+                        gl.uniform_4_f32(uc.as_ref(), c[0], c[1], c[2], c[3]);
+                        gl.bind_vertex_array(Some(*vao));
+                        gl.draw_arrays(glow::TRIANGLES, 0, *n);
+                    }
+                }
+            };
+            gl.depth_mask(true);
+            gl.depth_func(glow::ALWAYS);
+            gl.color_mask(false, false, false, false);
+            gl.uniform_3_f32(uo.as_ref(), 0.0, 0.0, 1.0);
+            draw(gl);
+            gl.color_mask(true, true, true, true);
+            gl.depth_func(glow::LESS);
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            let px = 2.0 * info.pixels_per_point.max(1.0);
+            let (sx, sy) = (2.0 * px / vp.width_px.max(1) as f32, 2.0 * px / vp.height_px.max(1) as f32);
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.71, 0.71), (-0.71, 0.71), (0.71, -0.71), (-0.71, -0.71)] {
+                gl.uniform_3_f32(uo.as_ref(), dx * sx, dy * sy, 2.0);
+                draw(gl);
+            }
+            gl.uniform_3_f32(uo.as_ref(), 0.0, 0.0, 0.0);
+            gl.depth_func(glow::LEQUAL);
         }
         gl.bind_vertex_array(None);
         gl.use_program(None);
@@ -643,6 +690,10 @@ pub struct View3D {
     destroyed_shown: Option<(usize, bool)>,
     /// Trees and bushes in the object indices (first, count; `MapScene::trees`).
     trees: [u32; 2],
+    /// Tree ranges (first index) -> where the tree stands (render space).
+    tree_base: HashMap<u32, [f32; 3]>,
+    /// Fallen trees: (first index in the fallen-tree tail, count, base, direction, angle, when).
+    fallen: Vec<(i32, i32, [f32; 3], f32, f32, f32)>,
     cam: Option<Camera>,
     /// Tank the camera follows (right-click a tank / "Follow" in its panel; panning stops it).
     follow: Option<i32>,
@@ -688,10 +739,24 @@ impl View3D {
             }
         }
 
-        let objects = flat_colored(&map.objects);
+        let mut objects = flat_colored(&map.objects);
         let obj_indices = if map.destructibles.is_empty() && map.trees[1] == 0 { Vec::new() } else { objects.indices.clone() };
-        let destructibles = map.destructibles;
+        let objects_main = objects.indices.len() as i32;
+        // Room after the objects for fallen trees (at most all trees).
+        objects.indices.resize(objects.indices.len() + map.trees[1] as usize, 0);
         let trees = map.trees;
+        // Where each tree stands (render space): the middle of its lowest points.
+        let mut tree_base = HashMap::new();
+        for r in map.destructibles.iter().filter(|r| r[3] == 0 && r[1] >= trees[0] && r[2] > 0) {
+            let pts: Vec<[f32; 3]> = map.objects.indices.get(r[1] as usize..(r[1] + r[2]) as usize).unwrap_or(&[]).iter().filter_map(|&i| map.objects.positions.get(i as usize).copied()).collect();
+            let low = pts.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+            let base: Vec<&[f32; 3]> = pts.iter().filter(|p| p[1] <= low + 0.3).collect();
+            if !base.is_empty() {
+                let n = base.len() as f32;
+                tree_base.insert(r[1], [base.iter().map(|p| p[0]).sum::<f32>() / n, low, -base.iter().map(|p| p[2]).sum::<f32>() / n]);
+            }
+        }
+        let destructibles = map.destructibles;
         let (atlas, atlas_grid) = (map.atlas, map.atlas_grid);
         let mut water = Vec::new();
         for wq in &map.water {
@@ -701,7 +766,7 @@ impl View3D {
             }
         }
 
-        let mut gl = Gl { pending: Some(Pending { terrain: (verts, idx), texture, objects, atlas, atlas_grid, water }), ..Default::default() };
+        let mut gl = Gl { pending: Some(Pending { terrain: (verts, idx), texture, objects, atlas, atlas_grid, water }), objects_main, ..Default::default() };
         let mut keys = HashMap::new();
         let mut gun_len = HashMap::new();
         let mut next = 0usize;
@@ -721,7 +786,7 @@ impl View3D {
             gl.prefab_data.push((i, obj_geom(&mesh, |p| p)));
             prefab_keys.insert(name, i);
         }
-        Self { terrain, tanks: keys, prefabs: prefab_keys, gun_len, gl: Arc::new(Mutex::new(gl)), obj_indices, destructibles, destroyed_shown: None, trees, cam: None, follow: None, touch: Default::default() }
+        Self { terrain, tanks: keys, prefabs: prefab_keys, gun_len, gl: Arc::new(Mutex::new(gl)), obj_indices, destructibles, destroyed_shown: None, trees, tree_base, fallen: Vec::new(), cam: None, follow: None, touch: Default::default() }
     }
 
     /// Start the camera looking at a world position.
@@ -953,14 +1018,48 @@ impl BattleView for View3D {
                     s.fill(0);
                 }
             }
+            // Fallen trees (the server says where they fell): their triangles again after the
+            // objects, drawn tipped over around their base.
+            self.fallen.clear();
+            let main = idx.len();
+            if st.greenery {
+                for d in input.destroyed {
+                    let Some((dir, angle)) = d.tree_fall() else { continue };
+                    for r in self.destructibles.iter().filter(|r| r[0] == d.key && r[3] == 0 && r[1] >= self.trees[0]) {
+                        let (Some(&base), Some(src)) = (self.tree_base.get(&r[1]), self.obj_indices.get(r[1] as usize..(r[1] + r[2]) as usize)) else { continue };
+                        let first = idx.len();
+                        if first - main + src.len() > self.trees[1] as usize {
+                            continue;
+                        }
+                        idx.extend_from_slice(src);
+                        self.fallen.push((first as i32, src.len() as i32, base, dir, angle, d.t));
+                    }
+                }
+            }
+            idx.resize(main + self.trees[1] as usize, 0);
             self.gl.lock().unwrap().objects_update = Some(idx);
         }
+        // Tipped over around the base, towards the fall direction; the fall takes a moment.
+        let fallen: Vec<(i32, i32, Mat4)> = self
+            .fallen
+            .iter()
+            .map(|&(first, count, base, dir, angle, t0)| {
+                let k = ((input.time - t0) / FALL_SECONDS).clamp(0.0, 1.0);
+                if k < 1.0 {
+                    ui.ctx().request_repaint();
+                }
+                // Render space: world (sin, cos) of the direction, z flipped.
+                let d = [dir.sin(), 0.0, -dir.cos()];
+                let m = mul(&translate(base), &mul(&rot_axis([d[2], 0.0, -d[0]], angle * k * k), &translate([-base[0], -base[1], -base[2]])));
+                (first, count, m)
+            })
+            .collect();
         let prefabs: Vec<(usize, Mat4)> = input
             .scenario
             .iter()
             .filter_map(|s| Some((*self.prefabs.get(&s.prefab)?, mul(&FLIP_Z, &mul(&translate(s.pos), &rot_y(s.yaw))))))
             .collect();
-        let frame = FrameDraw { view_proj: vp, brightness: st.map_brightness.clamp(0.2, 1.5), circle, meshes, prefabs, lines, plain: !st.textures };
+        let frame = FrameDraw { view_proj: vp, brightness: st.map_brightness.clamp(0.2, 1.5), circle, meshes, prefabs, lines, plain: !st.textures, fallen };
         let gl = self.gl.clone();
         let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| unsafe {
             gl.lock().unwrap().paint(painter.gl(), &info, &frame);
