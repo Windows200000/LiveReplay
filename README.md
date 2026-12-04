@@ -163,6 +163,15 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   minimap). If something is still missing: where on the map (screenshot) and in which battle.
 
 ### Done
+- R51 (user): in the win-rate analysis, Teammates and the tank stats include the player themself (the chosen
+  player is counted like everyone else); "Enemy tanks" becomes "All tanks"; a clan can be chosen instead of a
+  player. Status: done: Teammates lists every player of the team, the chosen one included; "All tanks" lists every
+  tank of both teams, each counted with its own team's result (so the player's own tank too); a "Player / Clan"
+  switch before the name field: for a clan, the battles any member was in, counted for the team most members were
+  on ("Own tanks" = the members' tanks), with the clans seen most often as suggestions. Clan tags are now kept in
+  the team lists (app: read from the replay, its replay index is rebuilt once; server: stored with uploads,
+  `/api/analysis?clan=TAG`), so on the website clans work for battles uploaded from this version on (or uploaded
+  again). Checked on a local server: Teammates with the player, All tanks with the enemy's loss, the clan query.
 - R50 (user): upload many replays at once. Status: done: "Upload..." next to "Delete..." in the app's replay list
   offers "All shown" (every replay the list shows, its filters apply) and "N selected" (when any are selected);
   replays already on the server are left out, and the counts say how many are new. The first upload still asks for
@@ -172,8 +181,10 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   says how many are left for tomorrow.
 - R49 (user): the win-rate analysis gets the replay list's calendar for its period, and its result columns the
   list's sort and filter options. Status: done: the list's calendar is now a shared widget (`DatePicker`); the
-  analysis has a "Calendar" button next to the period (click a day, drag across days, Shift-click to extend, other
-  months by the arrows or by dragging past the edge); the period then shows the picked dates. Each column header
+  period button opens it (click a day, drag across days, Shift-click to extend, other months by the arrows or by
+  dragging past the edge), with the quick picks (last week ... all time) under it; the period then shows the picked
+  dates or the quick pick's name. Amended (user: the calendar shouldn't be a separate option): one popup, calendar
+  on top and quick picks below, and the replay list's date filter has the same quick picks. Each column header
   sorts on click and has a funnel: the name column a searchable checklist, the number columns a min/max slider (win
   rate to 0.1%, the 95% range by its lower end, per battle to 0.01), shared with the list; right-click a cell to
   filter by its value or sort by its column; "Clear filters"; "N of M rows". Filters are kept per tab. On the website
@@ -269,7 +280,7 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   Status: done: "Win rates" (app: top bar; website: top right) opens the same window on both (shared code). For a
   player (default: the one seen most, on the website the signed-in one): battles, wins, losses, draws and win rate
   with a 95% range (Wilson interval, so a few lucky battles don't look like a great tank), and tables for the team's
-  tanks (also how many per battle), the player's own tanks, each teammate, each enemy tank and each map; sortable,
+  tanks (also how many per battle), the player's own tanks, each teammate, every tank (R51) and each map; sortable,
   a minimum number of battles, "Copy as text" for spreadsheets. Period (default last 2 weeks) and mode (default
   Skirmish) can be changed. The app uses the replays its list shows, so the list's filters apply too; the summaries
   (now with every player's tank and team) are cached, so it is instant instead of parsing every replay each time.

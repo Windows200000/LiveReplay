@@ -161,6 +161,37 @@ const ROW_H: f32 = 26.0;
 /// A calendar day as (year, month, day).
 pub type Day = (i32, u32, u32);
 
+/// Quick picks under the calendar: the last N days up to today (0 = all time).
+pub const QUICK: [(u32, &str); 6] = [(7, "Last week"), (14, "Last 2 weeks"), (30, "Last month"), (91, "Last 3 months"), (365, "Last year"), (0, "All time")];
+
+/// Days since 1970-01-01 of a calendar day.
+pub fn day_number((y, m, d): Day) -> i64 {
+    let (y, m) = (if m <= 2 { y - 1 } else { y } as i64, m as i64);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The calendar day of a day number (inverse of [`day_number`]).
+pub fn day_from_number(n: i64) -> Day {
+    let z = n + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    ((yoe + era * 400 + i64::from(m <= 2)) as i32, m, d)
+}
+
+/// The days of a quick pick: the last `days` days up to `today` (0 = all time = None).
+pub fn quick_range(days: u32, today: Day) -> Option<(Day, Day)> {
+    (days > 0).then(|| (day_from_number(day_number(today) - days as i64 + 1), today))
+}
+
 pub fn cell(r: &impl BattleRow, col: usize) -> String {
     match col {
         0 => r.player().into_owned(),
@@ -228,6 +259,8 @@ pub struct Table {
     shown: Vec<bool>,
     /// Column that was right-clicked (the open context menu stays about it while the mouse moves).
     menu_col: usize,
+    /// Today (local), for the calendar's quick picks ("Last week" ...); set by the caller.
+    pub today: Option<Day>,
     /// Header of the names column ("Player"; "Uploaders" on the website).
     pub player_label: &'static str,
     /// What the rows are, for "N of M ...".
@@ -249,6 +282,7 @@ impl Default for Table {
             f: Filters::default(),
             shown: Vec::new(),
             menu_col: 0,
+            today: None,
             player_label: COLUMNS[0],
             noun: "replays",
             click_opens: false,
@@ -456,7 +490,7 @@ impl Table {
                 }
             });
             if self.any_filter() && ui.small_button("Clear filters").clicked() {
-                self.f = Filters { cal: DatePicker { dates: None, ..std::mem::take(&mut self.f.cal) }, ..Default::default() };
+                self.f = Filters { cal: DatePicker { dates: None, quick: None, ..std::mem::take(&mut self.f.cal) }, ..Default::default() };
             }
         });
 
@@ -679,7 +713,8 @@ impl Table {
 
     fn date_filter<T: BattleRow>(&mut self, ui: &mut egui::Ui, rows: &[T]) {
         let days: BTreeSet<Day> = rows.iter().filter_map(|r| day_of(r.date())).collect();
-        self.f.cal.show(ui, &days);
+        let today = self.today;
+        self.f.cal.show(ui, &days, today);
     }
 
 }
@@ -776,6 +811,8 @@ pub fn range_slider(ui: &mut egui::Ui, range: &mut Option<(i64, i64)>, max: i64,
 pub struct DatePicker {
     /// Inclusive date range picked.
     pub dates: Option<(Day, Day)>,
+    /// The range came from this quick pick (days, 0 = all time), not from the calendar.
+    pub quick: Option<u32>,
     /// Month being shown and a drag in progress.
     cal_month: Option<(i32, u32)>,
     cal_drag: Option<Day>,
@@ -785,9 +822,49 @@ pub struct DatePicker {
 }
 
 impl DatePicker {
+    /// What the range is, for a button or label ("Last 2 weeks", "01.11.2026 – 14.11.2026").
+    pub fn label(&self) -> String {
+        if let Some(q) = self.quick {
+            if let Some((_, name)) = QUICK.iter().find(|p| p.0 == q) {
+                return name.to_string();
+            }
+        }
+        match self.dates {
+            Some((a, b)) if a == b => format!("{:02}.{:02}.{}", a.2, a.1, a.0),
+            Some((a, b)) => format!("{:02}.{:02}.{} – {:02}.{:02}.{}", a.2, a.1, a.0, b.2, b.1, b.0),
+            None => "All time".to_string(),
+        }
+    }
+
     /// The calendar: click a day, drag across days (past the left / right edge for other
-    /// months), Shift-click to extend. `days`: the days that have battles (marked with a dot).
-    pub fn show(&mut self, ui: &mut egui::Ui, days: &BTreeSet<Day>) {
+    /// months), Shift-click to extend; below it the quick picks (with `today`). `days`: the days
+    /// that have battles (marked with a dot). Returns the quick pick clicked, if one was.
+    pub fn show(&mut self, ui: &mut egui::Ui, days: &BTreeSet<Day>, today: Option<Day>) -> Option<u32> {
+        let dates_before = self.dates;
+        let picked = self.calendar(ui, days);
+        if self.dates != dates_before {
+            self.quick = None;
+        }
+        let mut quick = None;
+        if let Some(today) = today {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                for (d, name) in QUICK {
+                    if ui.add(egui::Button::selectable(self.quick == Some(d), name)).clicked() {
+                        self.quick = Some(d);
+                        self.dates = quick_range(d, today);
+                        self.cal_month = Some((today.0, today.1));
+                        quick = Some(d);
+                    }
+                }
+            });
+        }
+        let _ = picked;
+        quick
+    }
+
+    fn calendar(&mut self, ui: &mut egui::Ui, days: &BTreeSet<Day>) {
         let latest = days.iter().next_back().copied().unwrap_or((2026, 1, 1));
         let f = self;
         let (mut y, mut m) = f.cal_month.unwrap_or((latest.0, latest.1));

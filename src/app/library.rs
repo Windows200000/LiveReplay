@@ -178,7 +178,7 @@ pub fn live_entry(path: &Path, b: &crate::replay::battle::Battle, game: &GameDat
         stats: Vec::new(),
         server: b.server_realm.clone(),
         version: game.client_version(),
-        roster: b.vehicles.values().filter(|v| !v.name.is_empty()).map(|v| crate::net::api::RosterPlayer { name: v.name.clone(), tank: v.tank_name.clone(), team: v.team }).collect(),
+        roster: b.vehicles.values().filter(|v| !v.name.is_empty()).map(|v| crate::net::api::RosterPlayer { name: v.name.clone(), tank: v.tank_name.clone(), team: v.team, clan: v.clan.clone() }).collect(),
         winner: None,
     }
 }
@@ -276,7 +276,8 @@ pub fn summarize(path: &Path, game: Option<&GameData>) -> Option<ReplayEntry> {
                     let vt = v.get("vehicleType").and_then(|x| x.as_str()).unwrap_or_default();
                     let tank = game.and_then(|g| g.vehicle(vt)).map(|x| x.name).unwrap_or_else(|| vt.split(':').next_back().unwrap_or(vt).to_string());
                     let team = v.get("team").and_then(|x| x.as_u64()).filter(|t| (1..=2).contains(t))? as u8;
-                    Some(crate::net::api::RosterPlayer { name, tank, team })
+                    let clan = v.get("clanAbbrev").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                    Some(crate::net::api::RosterPlayer { name, tank, team, clan })
                 })
                 .collect()
         })
@@ -312,7 +313,7 @@ struct Index {
     files: HashMap<String, (u64, u64, ReplayEntry)>,
 }
 
-const INDEX_VERSION: u32 = 5;
+const INDEX_VERSION: u32 = 6;
 
 fn index_path() -> Option<PathBuf> {
     crate::dirs::config_dir().map(|d| d.join(format!("library-v{INDEX_VERSION}.json")))

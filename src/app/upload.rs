@@ -586,7 +586,7 @@ impl Worker {
                 .vehicles
                 .values()
                 .filter(|v| !v.name.is_empty())
-                .map(|v| crate::net::api::RosterPlayer { name: v.name.clone(), tank: v.tank_name.clone(), team: v.team })
+                .map(|v| crate::net::api::RosterPlayer { name: v.name.clone(), tank: v.tank_name.clone(), team: v.team, clan: v.clan.clone() })
                 .collect(),
         };
         post_json(&self.cfg.upload_key, "/api/battles", &nb)

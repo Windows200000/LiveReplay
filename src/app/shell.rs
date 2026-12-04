@@ -378,7 +378,7 @@ impl App {
                 {
                     self.open_live();
                 }
-                if ui.selectable_label(self.analysis.open, "Win rates").on_hover_text("Win rate of every tank your team played, per teammate, enemy tank and map (the battles the list shows; default: the last 2 weeks of Skirmishes)").clicked() {
+                if ui.selectable_label(self.analysis.open, "Win rates").on_hover_text("Win rate of every tank your team played, per teammate, every tank and map, for a player or a clan (the battles the list shows; default: the last 2 weeks of Skirmishes)").clicked() {
                     self.analysis.open = !self.analysis.open;
                 }
                 ui.separator();
@@ -501,6 +501,7 @@ impl App {
         }
 
         let columns_before = self.table.shown_names();
+        self.table.today = Some(library::today());
         let entries = &self.entries;
         let action = egui::CentralPanel::default().show(ui, |ui| self.table.show(ui, entries, &mut self.selected, self.sort, &self.list_icons, |ui, idx, visible| table::menu(ui, entries, idx, visible))).inner;
         match action {

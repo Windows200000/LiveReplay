@@ -1772,7 +1772,7 @@ fn new_battle(app: &App, rq: &mut Request, v: Visitor) -> Reply {
         .roster
         .iter()
         .filter(|r| valid_player(&r.name) && (1..=2).contains(&r.team))
-        .map(|r| livereplay_api::RosterPlayer { name: r.name.clone(), tank: clean(&r.tank, 60), team: r.team })
+        .map(|r| livereplay_api::RosterPlayer { name: r.name.clone(), tank: clean(&r.tank, 60), team: r.team, clan: clean(&r.clan, 12) })
         .collect();
     let mut st = app.st();
     // The first key that uploads for a player name owns it.
@@ -2105,11 +2105,17 @@ fn info_live(i: &BattleInfo, t: u64) -> bool {
     i.live && t.saturating_sub(i.updated) < STALE_SECS
 }
 
-/// Win-rate analysis: the finished battles whose team lists include a player (whoever uploaded
-/// them), one per battle, newest first, with every player's tank and team and the winning team.
+/// Win-rate analysis: the finished battles whose team lists include a player, or a member of a
+/// clan (`clan=TAG`; battles uploaded with clan tags), whoever uploaded them, one per battle,
+/// newest first, with every player's tank, team and clan and the winning team.
 fn analysis(app: &App, q: &str, v: Visitor) -> Reply {
     let player = query(q, "player").unwrap_or_default().trim().to_lowercase();
-    if !valid_player(&player) {
+    let clan = query(q, "clan").unwrap_or_default().trim().trim_matches(|c| c == '[' || c == ']').to_lowercase();
+    let by_clan = !clan.is_empty();
+    if by_clan && (clan.len() > 12 || !clan.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
+        return Reply::err(400, "clan tag not valid");
+    }
+    if !by_clan && !valid_player(&player) {
         return Reply::err(400, "player name missing");
     }
     let days = query(q, "days").and_then(|d| d.parse::<u64>().ok()).unwrap_or(0).min(100_000);
@@ -2122,7 +2128,7 @@ fn analysis(app: &App, q: &str, v: Visitor) -> Reply {
     let mut found: Vec<&Stored> = st
         .battles
         .values()
-        .filter(|s| s.created >= since && !info_live(&s.info, t) && s.roster.iter().any(|r| r.name.eq_ignore_ascii_case(&player)))
+        .filter(|s| s.created >= since && !info_live(&s.info, t) && s.roster.iter().any(|r| if by_clan { r.clan.eq_ignore_ascii_case(&clan) } else { r.name.eq_ignore_ascii_case(&player) }))
         .collect();
     found.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| a.info.id.cmp(&b.info.id)));
     // One per battle (several players may have uploaded it): the first upload with a known result.

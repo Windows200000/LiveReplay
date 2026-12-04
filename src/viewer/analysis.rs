@@ -1,7 +1,8 @@
 //! Win-rate analysis, shared by the desktop app and the website (after the user's own
-//! wot-replay-winrate-analyzer): for the battles a chosen player was in, the win rate of every
-//! tank their team played, of their own tanks, with each teammate, against each enemy tank and
-//! per map, each with a 95% confidence range (few battles = wide range).
+//! wot-replay-winrate-analyzer): for the battles a chosen player (or a member of a clan) was in,
+//! the win rate of every tank their team played, of their own tanks, with each player of the team,
+//! of every tank in the battle (with its own team's result) and per map, each with a 95% confidence
+//! range (few battles = wide range).
 //!
 //! Defaults: the last 2 weeks, Skirmish battles. The desktop works on the battles its list shows
 //! (the list's filters apply too); the website asks the server (`GET /api/analysis`).
@@ -9,13 +10,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use egui::{Color32, RichText};
-use livereplay_api::AnalysisBattle;
+use livereplay_api::{AnalysisBattle, RosterPlayer};
 
 use crate::viewer::battle_table::{self, day_of, DatePicker, Day};
 use crate::viewer::theme;
 
-/// Periods offered (days; 0 = all).
-pub const PERIODS: [(u32, &str); 6] = [(7, "Last week"), (14, "Last 2 weeks"), (30, "Last month"), (91, "Last 3 months"), (365, "Last year"), (0, "All time")];
+pub use crate::viewer::battle_table::day_number;
 /// `days` value of a period picked in the calendar.
 pub const CUSTOM: u32 = u32::MAX;
 
@@ -24,15 +24,15 @@ enum Tab {
     Tanks,
     Own,
     Mates,
-    Enemies,
+    All,
     Maps,
 }
 
 const TABS: [(Tab, &str, &str); 5] = [
     (Tab::Tanks, "Team tanks", "Every tank on the player's team (the player's own included): how often the team won with it"),
     (Tab::Own, "Own tanks", "The tanks the player drove"),
-    (Tab::Mates, "Teammates", "The win rate with each teammate"),
-    (Tab::Enemies, "Enemy tanks", "The player's win rate against each enemy tank"),
+    (Tab::Mates, "Teammates", "The win rate with each player of the team (the player included)"),
+    (Tab::All, "All tanks", "Every tank in these battles, both teams (the player's own included): how often its team won"),
     (Tab::Maps, "Maps", "The win rate on each map"),
 ];
 
@@ -85,18 +85,8 @@ pub struct Report {
     pub tanks: Vec<Row>,
     pub own: Vec<Row>,
     pub mates: Vec<Row>,
-    pub enemies: Vec<Row>,
+    pub all: Vec<Row>,
     pub maps: Vec<Row>,
-}
-
-/// Days since 1970-01-01 of a calendar day.
-pub fn day_number((y, m, d): Day) -> i64 {
-    let (y, m) = (if m <= 2 { y - 1 } else { y } as i64, m as i64);
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 /// Whether a battle passes the player-independent filters: period (a calendar range, else the
@@ -116,62 +106,95 @@ pub fn passes(b: &AnalysisBattle, days: u32, range: Option<(Day, Day)>, mode: &s
     }
 }
 
-pub fn compute(battles: &[AnalysisBattle], player: &str, days: u32, range: Option<(Day, Day)>, mode: &str, today: Option<Day>) -> Report {
+/// `who`: a player name, or a clan tag in brackets ("[TAG]": the battles a member was in, counted
+/// for the team most of them were on).
+pub fn compute(battles: &[AnalysisBattle], who: &str, days: u32, range: Option<(Day, Day)>, mode: &str, today: Option<Day>) -> Report {
     let mut r = Report::default();
     let mut tables: [HashMap<String, Row>; 5] = Default::default();
-    let player = player.trim();
+    let who = who.trim();
+    let clan = who.strip_prefix('[').map(|c| c.trim_end_matches(']').trim());
+    let chosen = |p: &RosterPlayer| match clan {
+        Some(c) => !c.is_empty() && p.clan.eq_ignore_ascii_case(c),
+        None => p.name.eq_ignore_ascii_case(who),
+    };
     for b in battles.iter().filter(|b| passes(b, days, range, mode, today)) {
         if b.roster.is_empty() {
             r.no_roster += 1;
             continue;
         }
-        let Some(me) = b.roster.iter().find(|p| p.name.eq_ignore_ascii_case(player)) else { continue };
+        let members: Vec<&RosterPlayer> = b.roster.iter().filter(|p| chosen(p)).collect();
+        if members.is_empty() {
+            continue;
+        }
         let Some(winner) = b.winner else {
             r.no_result += 1;
             continue;
         };
-        let (win, draw) = (winner == me.team, winner == 0);
-        let mut add = |t: usize, name: &str, n: u32| {
+        let on1 = members.iter().filter(|p| p.team == 1).count();
+        let team = match on1.cmp(&(members.len() - on1)) {
+            std::cmp::Ordering::Greater => 1,
+            std::cmp::Ordering::Less => 2,
+            std::cmp::Ordering::Equal => members[0].team,
+        };
+        let draw = winner == 0;
+        let mut add = |t: usize, name: &str, n: u32, win: bool| {
             let row = tables[t].entry(name.to_string()).or_insert_with(|| Row { name: name.to_string(), ..Default::default() });
             row.battles += 1;
             row.count += n;
             row.wins += u32::from(win);
             row.draws += u32::from(draw);
         };
-        let counts = |team_pred: &dyn Fn(u8) -> bool| {
-            let mut m: HashMap<&str, u32> = HashMap::new();
-            for p in b.roster.iter().filter(|p| team_pred(p.team)) {
+        let counts = |of: &dyn Fn(&RosterPlayer) -> bool| {
+            let mut m: BTreeMap<&str, u32> = BTreeMap::new();
+            for p in b.roster.iter().filter(|p| of(p)) {
                 *m.entry(p.tank.as_str()).or_default() += 1;
             }
             m
         };
-        let ours = counts(&|t| t == me.team);
-        let theirs = counts(&|t| t != me.team);
-        for (tank, n) in ours {
-            add(0, tank, n);
+        let win = winner == team;
+        for (tank, n) in counts(&|p| p.team == team) {
+            add(0, tank, n, win);
         }
-        add(1, &me.tank, 1);
+        for (tank, n) in counts(&|p| p.team == team && chosen(p)) {
+            add(1, tank, n, win);
+        }
         let mut mates = HashSet::new();
-        for p in b.roster.iter().filter(|p| p.team == me.team && !p.name.eq_ignore_ascii_case(player)) {
-            if mates.insert(p.name.as_str()) {
-                add(2, &p.name, 1);
+        for p in b.roster.iter().filter(|p| p.team == team) {
+            if mates.insert(p.name.to_lowercase()) {
+                add(2, &p.name, 1, win);
             }
         }
-        for (tank, n) in theirs {
-            add(3, tank, n);
+        // Every tank of both teams, with its own team's result.
+        for t in [1, 2] {
+            for (tank, n) in counts(&|p| p.team == t) {
+                add(3, tank, n, winner == t);
+            }
         }
-        add(4, &b.map, 1);
+        add(4, &b.map, 1, win);
         r.total.battles += 1;
         r.total.wins += u32::from(win);
         r.total.draws += u32::from(draw);
     }
-    let [tanks, own, mates, enemies, maps] = tables.map(|t| {
+    let [tanks, own, mates, all, maps] = tables.map(|t| {
         let mut v: Vec<Row> = t.into_values().collect();
         v.sort_by(|a, b| b.battles.cmp(&a.battles).then_with(|| a.name.cmp(&b.name)));
         v
     });
-    (r.tanks, r.own, r.mates, r.enemies, r.maps) = (tanks, own, mates, enemies, maps);
+    (r.tanks, r.own, r.mates, r.all, r.maps) = (tanks, own, mates, all, maps);
     r
+}
+
+/// Clan tags seen most often in these battles (suggestions for the clan field), most first.
+pub fn frequent_clans(battles: &[AnalysisBattle], n: usize) -> Vec<String> {
+    let mut m: HashMap<&str, usize> = HashMap::new();
+    for b in battles {
+        for p in b.roster.iter().filter(|p| !p.clan.is_empty()) {
+            *m.entry(p.clan.as_str()).or_default() += 1;
+        }
+    }
+    let mut v: Vec<(&str, usize)> = m.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    v.into_iter().take(n).map(|(s, _)| s.to_string()).collect()
 }
 
 /// Players seen most often in these battles (suggestions for the player field), most first.
@@ -203,6 +226,9 @@ pub fn rate_color(rate: f64) -> Color32 {
 pub struct Analysis {
     pub open: bool,
     pub player: String,
+    /// Analyse a clan (its tag in `clan`) instead of a player.
+    pub by_clan: bool,
+    pub clan: String,
     /// Last N days (0 = all).
     pub days: u32,
     /// Only battles whose mode contains this ("" = all modes).
@@ -293,6 +319,8 @@ impl Default for Analysis {
         Self {
             open: false,
             player: String::new(),
+            by_clan: false,
+            clan: String::new(),
             days: 14,
             mode: "Skirmish".into(),
             cal: DatePicker::default(),
@@ -309,11 +337,22 @@ impl Default for Analysis {
 /// What changed in the window (the website then asks the server again).
 #[derive(Default)]
 pub struct Changed {
+    /// The player or clan.
     pub player: bool,
     pub days: bool,
 }
 
 impl Analysis {
+    /// Who is analysed: the player name, or the clan tag in brackets ("[TAG]"); "" = nobody yet.
+    pub fn who(&self) -> String {
+        if self.by_clan {
+            let c = self.clan.trim().trim_matches(|c| c == '[' || c == ']');
+            if c.is_empty() { String::new() } else { format!("[{c}]") }
+        } else {
+            self.player.trim().to_string()
+        }
+    }
+
     /// The calendar range, when the period was picked there.
     pub fn range(&self) -> Option<(Day, Day)> {
         if self.days == CUSTOM {
@@ -336,10 +375,10 @@ impl Analysis {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let range = self.range();
-        (battles.len(), battles.first().map(|b| &b.date), battles.last().map(|b| &b.date), &self.player, self.days, range, &self.mode, today).hash(&mut h);
+        (battles.len(), battles.first().map(|b| &b.date), battles.last().map(|b| &b.date), self.who(), self.days, range, &self.mode, today).hash(&mut h);
         let key = h.finish();
         if self.cache.as_ref().map(|c| c.0) != Some(key) {
-            self.cache = Some((key, compute(battles, &self.player, self.days, range, &self.mode, today)));
+            self.cache = Some((key, compute(battles, &self.who(), self.days, range, &self.mode, today)));
         }
         &self.cache.as_ref().unwrap().1
     }
@@ -371,47 +410,53 @@ impl Analysis {
 
     fn contents(&mut self, ui: &mut egui::Ui, battles: &[AnalysisBattle], today: Option<Day>, note: &str, busy: bool, changed: &mut Changed) {
         ui.horizontal_wrapped(|ui| {
-            ui.label("Player");
-            let r = ui.add(egui::TextEdit::singleline(&mut self.player).desired_width(150.0));
+            for (clan, name, tip) in [(false, "Player", "Analyse one player's battles"), (true, "Clan", "Analyse the battles of a clan's members (battles uploaded with clan tags)")] {
+                if ui.add(egui::Button::selectable(self.by_clan == clan, name)).on_hover_text(tip).clicked() && self.by_clan != clan {
+                    self.by_clan = clan;
+                    changed.player = true;
+                }
+            }
+            let by_clan = self.by_clan;
+            let (field, hint) = if by_clan { (&mut self.clan, "Clan tag") } else { (&mut self.player, "Player name") };
+            let r = ui.add(egui::TextEdit::singleline(field).hint_text(hint).desired_width(if by_clan { 80.0 } else { 150.0 }));
             if r.lost_focus() {
                 changed.player = true;
             }
             ui.menu_button("\u{2B07}", |ui| {
                 ui.label(RichText::new("Seen most often").small().color(theme::MUTED));
-                for p in frequent_players(battles, 12) {
-                    if ui.button(&p).clicked() {
-                        self.player = p;
+                let seen = if by_clan { frequent_clans(battles, 12) } else { frequent_players(battles, 12) };
+                for p in seen {
+                    if ui.button(if by_clan { format!("[{p}]") } else { p.clone() }).clicked() {
+                        *(if by_clan { &mut self.clan } else { &mut self.player }) = p;
                         changed.player = true;
                         ui.close();
                     }
                 }
             })
             .response
-            .on_hover_text("Players seen most often in these battles");
+            .on_hover_text(if by_clan { "Clans seen most often in these battles" } else { "Players seen most often in these battles" });
             ui.add_space(8.0);
-            let period = match self.range() {
-                Some((a, b)) if a == b => format!("{:02}.{:02}.{}", a.2, a.1, a.0),
-                Some((a, b)) => format!("{:02}.{:02}.{} – {:02}.{:02}.{}", a.2, a.1, a.0, b.2, b.1, b.0),
-                None => PERIODS.iter().find(|p| p.0 == self.days).map(|p| p.1).unwrap_or("Pick days").to_string(),
-            };
-            egui::ComboBox::from_id_salt("analysis_period").selected_text(period).show_ui(ui, |ui| {
-                for (d, name) in PERIODS {
-                    if ui.selectable_value(&mut self.days, d, name).changed() {
-                        changed.days = true;
-                    }
-                }
-            });
-            // The same calendar as the replay list's date filter: click a day or drag across days.
-            let cal_btn = ui.add(egui::Button::new("Calendar").selected(self.days == CUSTOM)).on_hover_text("Pick the days in a calendar");
-            egui::Popup::from_toggle_button_response(&cal_btn)
-                .id(ui.scope_id().with("analysis_calendar"))
+            // The calendar shows the quick-picked period too (and keeps it up to today).
+            if self.days != CUSTOM {
+                self.cal.quick = Some(self.days);
+                self.cal.dates = today.and_then(|t| battle_table::quick_range(self.days, t));
+            }
+            let period = self.cal.label();
+            // The period: the replay list's calendar (click a day or drag across days) with the
+            // quick picks under it.
+            let period_btn = ui.button(format!("{period}  \u{23F7}")).on_hover_text("Period: days in the calendar, or a quick pick under it");
+            egui::Popup::from_toggle_button_response(&period_btn)
+                .id(ui.scope_id().with("analysis_period"))
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
                     ui.set_max_width(7.0 * 30.0);
                     let days: BTreeSet<Day> = battles.iter().filter_map(|b| day_of(&b.date)).collect();
                     let before = self.cal.dates;
-                    self.cal.show(ui, &days);
-                    if self.cal.dates != before && self.cal.dates.is_some() {
+                    if let Some(d) = self.cal.show(ui, &days, today) {
+                        self.days = d;
+                        changed.days = true;
+                        ui.close();
+                    } else if self.cal.dates != before && self.cal.dates.is_some() {
                         self.days = CUSTOM;
                         changed.days = true;
                     }
@@ -441,7 +486,12 @@ impl Analysis {
         ui.separator();
         let t = &report.total;
         if t.battles == 0 {
-            ui.label(if self.player.trim().is_empty() { "Choose a player.".to_string() } else { format!("No battles of {} with these settings.", self.player.trim()) });
+            let who = self.who();
+            ui.label(match (who.is_empty(), self.by_clan) {
+                (true, false) => "Choose a player.".to_string(),
+                (true, true) => "Type a clan tag.".to_string(),
+                (false, _) => format!("No battles of {who} with these settings."),
+            });
         } else {
             let (lo, hi) = t.range();
             ui.horizontal_wrapped(|ui| {
@@ -476,7 +526,7 @@ impl Analysis {
             Tab::Tanks => &report.tanks,
             Tab::Own => &report.own,
             Tab::Mates => &report.mates,
-            Tab::Enemies => &report.enemies,
+            Tab::All => &report.all,
             Tab::Maps => &report.maps,
         };
         let tab_i = TABS.iter().position(|t| t.0 == tab_now).unwrap_or(0);
@@ -501,7 +551,7 @@ impl Analysis {
             Tab::Maps => "Map",
             _ => "Tank",
         };
-        let per_battle = matches!(self.tab, Tab::Tanks | Tab::Enemies);
+        let per_battle = matches!(self.tab, Tab::Tanks | Tab::All);
         let mut headers = vec![(name_col, "")];
         headers.extend([
             ("Battles", "Battles with it"),
@@ -647,7 +697,7 @@ mod tests {
     use livereplay_api::RosterPlayer;
 
     fn p(name: &str, tank: &str, team: u8) -> RosterPlayer {
-        RosterPlayer { name: name.into(), tank: tank.into(), team }
+        RosterPlayer { name: name.into(), tank: tank.into(), team, clan: String::new() }
     }
 
     #[test]
@@ -671,8 +721,17 @@ mod tests {
         assert_eq!((r.total.battles, r.total.wins, r.no_result), (2, 1, 1));
         let neu = r.tanks.iter().find(|t| t.name == "Pz. Neu").unwrap();
         assert_eq!((neu.battles, neu.count, neu.wins), (2, 4, 1));
-        assert_eq!(r.mates.len(), 2);
-        assert_eq!(r.enemies[0].name, "Hacker");
+        // Teammates include the player; all tanks count both teams with their own result.
+        assert_eq!(r.mates.len(), 3);
+        let hacker = r.all.iter().find(|t| t.name == "Hacker").unwrap();
+        assert_eq!((hacker.battles, hacker.wins), (2, 1));
+        assert!(r.all.iter().any(|t| t.name == "KR-1"));
+        // A clan: the battles a member was in.
+        let mut clan_battles = battles.clone();
+        clan_battles[0].roster[1].clan = "ABC".into();
+        let r = compute(&clan_battles, "[abc]", 14, None, "Skirmish", today);
+        assert_eq!((r.total.battles, r.total.wins), (1, 1));
+        assert_eq!(r.own[0].name, "Pz. Neu");
         // All time, all modes.
         let r = compute(&battles, "Me", 0, None, "", today);
         assert_eq!(r.total.battles, 4);
@@ -691,5 +750,10 @@ mod tests {
         assert!(lo < 15.0 && hi > 85.0);
         assert_eq!(day_number((1970, 1, 1)), 0);
         assert_eq!(day_number((2026, 12, 3)) - day_number((2026, 11, 19)), 14);
+        for d in [(1970, 1, 1), (2024, 2, 29), (2026, 3, 1), (2026, 12, 31)] {
+            assert_eq!(battle_table::day_from_number(day_number(d)), d);
+        }
+        assert_eq!(battle_table::quick_range(14, (2026, 12, 3)), Some(((2026, 11, 20), (2026, 12, 3))));
+        assert_eq!(battle_table::quick_range(0, (2026, 12, 3)), None);
     }
 }

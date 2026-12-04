@@ -290,13 +290,16 @@ pub fn valid_asset_name(n: &str) -> bool {
     !n.is_empty() && n.len() < 80 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// A player in a battle: name, tank (display name) and team (1 or 2).
+/// A player in a battle: name, tank (display name), team (1 or 2) and clan tag ("" = none or
+/// not known: uploaded before clan tags were kept).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RosterPlayer {
     pub name: String,
     pub tank: String,
     pub team: u8,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub clan: String,
 }
 
 /// One battle for the win-rate analysis (`GET /api/analysis`; the desktop builds the same from its replays).

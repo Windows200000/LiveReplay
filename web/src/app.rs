@@ -766,12 +766,13 @@ impl WebApp {
         let mut open: Option<String> = None;
         let mut sort_to: Option<(usize, bool)> = None;
         let columns_before = self.table.shown_names();
+        self.table.today = Some(local_today());
         egui::Panel::top("web_top").show(ui, |ui| {
             ui.add_space(6.0);
             let mut links = |ui: &mut egui::Ui| {
                 // Each link whole on one row (a link wrapped over two rows takes clicks on both).
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                if ui.selectable_label(self.analysis.open, "Win rates").on_hover_text("Win rate of every tank a player's team played, per teammate, enemy tank and map (default: the last 2 weeks of Skirmishes)").clicked() {
+                if ui.selectable_label(self.analysis.open, "Win rates").on_hover_text("Win rate of every tank a player's team played, per teammate, every tank and map, for a player or a clan (default: the last 2 weeks of Skirmishes)").clicked() {
                     self.analysis.open = !self.analysis.open;
                 }
                 ui.add_space(8.0);
@@ -900,29 +901,32 @@ impl WebApp {
         }
         // Local today: the server counts days back from now; the battles' own dates (and a
         // calendar range) are then checked here.
-        let now = js_sys::Date::new_0();
-        let today = (now.get_full_year() as i32, now.get_month() + 1, now.get_date());
-        if self.analysis_want.is_none() && !self.analysis.player.trim().is_empty() {
-            self.analysis_want = Some((self.analysis.player.trim().to_string(), self.analysis.server_days(today)));
+        let today = local_today();
+        if self.analysis_want.is_none() && !self.analysis.who().is_empty() {
+            self.analysis_want = Some((self.analysis.who(), self.analysis.server_days(today)));
         }
         if let Some(want) = self.analysis_want.clone().filter(|w| !self.analysis_loading && self.analysis_for.as_ref() != Some(w)) {
             self.analysis_loading = true;
-            let url = format!("/api/analysis?player={}&days={}", js_sys::encode_uri_component(&want.0), want.1);
+            // A clan is asked for as "[TAG]".
+            let url = match want.0.strip_prefix('[') {
+                Some(tag) => format!("/api/analysis?clan={}&days={}", js_sys::encode_uri_component(tag.trim_end_matches(']')), want.1),
+                None => format!("/api/analysis?player={}&days={}", js_sys::encode_uri_component(&want.0), want.1),
+            };
             let (p, d) = want.clone();
             fetch::get(ctx, url, String::new(), self.tx.clone(), move |r| {
                 Ev::Analysis(p, d, r.and_then(|r| if r.ok() { serde_json::from_slice(&r.body).map_err(|e| e.to_string()) } else { Err(r.text()) }))
             });
         }
         let note = if self.analysis_error.is_empty() {
-            "Battles uploaded to this site (with LiveReplay 1.3 or newer) that the player was in, whoever uploaded them. Type a player name and press Enter.".to_string()
+            "Battles uploaded to this site (with LiveReplay 1.3 or newer) that the player (or a clan member: battles uploaded with clan tags) was in, whoever uploaded them. Type a name or clan tag and press Enter.".to_string()
         } else {
             format!("Could not load: {}", self.analysis_error)
         };
         let data = std::mem::take(&mut self.analysis_data);
         let changed = self.analysis.window(ctx, &data, Some(today), &note, self.analysis_loading);
         self.analysis_data = data;
-        if (changed.player || changed.days) && !self.analysis.player.trim().is_empty() {
-            self.analysis_want = Some((self.analysis.player.trim().to_string(), self.analysis.server_days(today)));
+        if (changed.player || changed.days) && !self.analysis.who().is_empty() {
+            self.analysis_want = Some((self.analysis.who(), self.analysis.server_days(today)));
         }
     }
 
@@ -1141,4 +1145,10 @@ impl eframe::App for WebApp {
 /// The player(s) of a battle in a list: everyone who uploaded it.
 fn names(b: &BattleInfo) -> String {
     battle_table::BattleRow::player(b).into_owned()
+}
+
+/// Today in the browser's local time.
+fn local_today() -> livereplay::viewer::battle_table::Day {
+    let now = js_sys::Date::new_0();
+    (now.get_full_year() as i32, now.get_month() + 1, now.get_date())
 }
