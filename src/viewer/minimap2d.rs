@@ -49,6 +49,8 @@ pub struct ViewInput<'a> {
     /// Random events at this moment (danger zone or aftermath).
     pub events: &'a [EventView],
     pub shots: &'a [ShotView],
+    /// Where your tank has driven so far (`scene::own_paths`).
+    pub own_paths: &'a [Vec<[f32; 3]>],
     /// Bases with their capture state.
     pub captures: &'a [super::scene::CaptureView],
     /// 3D camera to mark on the minimap: (eye x, eye z, view yaw).
@@ -113,6 +115,13 @@ pub fn team_color(is_ally: bool) -> Color32 {
     } else {
         ENEMY
     }
+}
+
+/// Shot lines: the shooter's team colour, a little lighter so thin lines stand out on the map.
+pub fn shot_color(is_ally: bool) -> Color32 {
+    let c = team_color(is_ally);
+    let l = |v: u8| (v as f32 + (255.0 - v as f32) * 0.3) as u8;
+    Color32::from_rgb(l(c.r()), l(c.g()), l(c.b()))
 }
 
 pub struct Minimap2D {
@@ -484,7 +493,15 @@ impl BattleView for Minimap2D {
             }
         }
 
-        // Shots: a line from the muzzle to the shell, fading after it lands.
+        // Where your tank has driven: a dotted white line.
+        if st.own_path {
+            for line in input.own_paths {
+                let pts: Vec<Pos2> = line.iter().map(|p| self.to_screen(mrect, p[0], p[2])).collect();
+                map_painter.extend(Shape::dashed_line(&pts, Stroke::new(1.6_f32 * k.max(0.8), Color32::from_white_alpha(170)), 5.0 * k.max(0.8), 5.0 * k.max(0.8)));
+            }
+        }
+
+        // Shots: a line from the muzzle to the shell in the shooter's team colour, fading after it lands.
         if st.show_shots {
             for s in input.shots {
                 // Top-down the arc is a straight line: muzzle -> shell.
@@ -492,7 +509,7 @@ impl BattleView for Minimap2D {
                 let (Some(first), Some(last)) = (path.first(), path.last()) else { continue };
                 let a = self.to_screen(mrect, first[0], first[2]);
                 let b = self.to_screen(mrect, last[0], last[2]);
-                let base = if s.is_ally { Color32::from_rgb(255, 236, 150) } else { Color32::from_rgb(255, 170, 120) };
+                let base = shot_color(s.is_ally);
                 map_painter.line_segment([a, b], Stroke::new(2.2_f32, base.gamma_multiply(s.alpha)));
                 map_painter.circle_filled(b, 2.6, base.gamma_multiply(s.alpha));
             }

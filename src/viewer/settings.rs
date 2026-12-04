@@ -24,6 +24,8 @@ pub struct ViewSettings {
     /// Your 564 m draw-distance circle.
     pub range_circle: bool,
     pub show_shots: bool,
+    /// Dotted line where your tank has driven.
+    pub own_path: bool,
     /// Marker size relative to the in-game proportion (1.0 = like the game).
     pub marker_scale: f32,
     pub map_brightness: f32,
@@ -45,6 +47,7 @@ impl Default for ViewSettings {
             show_bases: true,
             range_circle: true,
             show_shots: true,
+            own_path: true,
             marker_scale: 1.0,
             map_brightness: 0.85,
             textures: true,

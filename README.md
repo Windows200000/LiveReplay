@@ -219,6 +219,10 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
 - R46 (user): dead and dry bushes looked like rocks (grey-brown textures on the smooth shape). Dry, dead and autumn
   plants are now straw-coloured and speckled. Battles already sent again for R43 only get the new 3D data (the
   app's backfill now re-sends the battle itself only when what it reads from replays changes).
+- R47 (user, with an old tanks.gg replay as reference): shots are drawn in the shooter's team colour (green / red,
+  a little lighter; no glow), in 2D and 3D. Your tank's route so far is a dotted white line (2D) and white dashes
+  just above the ground (3D), also for other uploaders' tanks in merged battles; display setting "Your path", on
+  by default, separately for 2D and 3D.
 - R30 (user): trees and bushes much more accurate (shape and size, e.g. from the trees' collision data in the game
   files, if the client has it). The client has no separate collision shape for trees; each tree is now shaped from
   its own SpeedTree geometry (`gamedata/srt.rs`): rings of radii in 8 directions from the ground to the top (90th

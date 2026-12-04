@@ -308,6 +308,7 @@ pub fn toggle_row(ui: &mut egui::Ui, title: &str, vs: &mut super::settings::View
         t(ui, "Last known", &mut vs.show_last_known);
         t(ui, "View range", &mut vs.range_circle);
         t(ui, "Shots", &mut vs.show_shots);
+        t(ui, "Your path", &mut vs.own_path);
         if is3d {
             t(ui, "Textures", &mut vs.textures);
             t(ui, "Greenery", &mut vs.greenery);
@@ -1180,6 +1181,7 @@ impl ReplayViewer {
         let units = scene::units_at(battle, t, self.settings.active().show_last_known);
         // Each view filters shots by its own setting.
         let shots = scene::shots_at(battle, t);
+        let own_paths = scene::own_paths(battle, t);
         // 3D lifecycle: built in the background on first use, dropped entirely when switched off.
         let mut no_3d = None;
         if self.settings.view_3d {
@@ -1266,6 +1268,7 @@ impl ReplayViewer {
             time: t,
             events: &events,
             shots: &shots,
+            own_paths: &own_paths,
             settings: self.settings.active(),
             selected: self.pinned,
             hovered: list_hover,

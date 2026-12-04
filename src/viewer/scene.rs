@@ -211,6 +211,35 @@ pub fn units_at(b: &Battle, t: f32, include_last_known: bool) -> Vec<Unit> {
     out
 }
 
+/// Where your own tank (and other uploaders' tanks in merged battles) has driven up to `t`:
+/// world positions at least 2 m apart, the current position last; split where the track jumps.
+pub fn own_paths(b: &Battle, t: f32) -> Vec<Vec<[f32; 3]>> {
+    let mut out = Vec::new();
+    for id in b.recorder_vehicle.iter().chain(&b.viewpoints) {
+        let Some(rec) = b.vehicles.get(id) else { continue };
+        let end = rec.death_time.map_or(t, |d| d.min(t));
+        let mut line: Vec<[f32; 3]> = Vec::new();
+        for s in rec.track.iter().take_while(|s| s.t <= end) {
+            if let Some(l) = line.last() {
+                let d = ((s.pos[0] - l[0]).powi(2) + (s.pos[2] - l[2]).powi(2)).sqrt();
+                if d > 80.0 {
+                    out.push(std::mem::take(&mut line));
+                } else if d < 2.0 {
+                    continue;
+                }
+            }
+            line.push(s.pos);
+        }
+        if let Some((pos, ..)) = interpolate(rec, end) {
+            line.push(pos);
+        }
+        if line.len() >= 2 {
+            out.push(line);
+        }
+    }
+    out
+}
+
 /// Damage numbers stay fully visible for POP_HOLD, then fade over POP_FADE. A new hit before
 /// the number has faded adds to it and restarts the timer.
 const POP_HOLD: f32 = 0.8;

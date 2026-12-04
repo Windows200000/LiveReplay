@@ -940,7 +940,8 @@ impl BattleView for View3D {
         let mut lines = Vec::new();
         if st.show_shots {
             for s in input.shots {
-                let c = if s.is_ally { [1.0, 0.85, 0.45] } else { [1.0, 0.55, 0.35] };
+                let sc = super::minimap2d::shot_color(s.is_ally);
+                let c = [sc.r() as f32 / 255.0, sc.g() as f32 / 255.0, sc.b() as f32 / 255.0];
                 // The recorded start point is the gun's pivot: the shell leaves the barrel tip.
                 let barrel = input
                     .units
@@ -953,6 +954,36 @@ impl BattleView for View3D {
                 for seg in path.windows(2) {
                     for p in seg {
                         lines.extend_from_slice(&[p[0], p[1], -p[2], c[0], c[1], c[2], s.alpha]);
+                    }
+                }
+            }
+        }
+        // Where your tank has driven: white dashes just above where the tank was (bridges included).
+        if st.own_path {
+            const DASH: f32 = 3.0;
+            const GAP: f32 = 2.5;
+            for line in input.own_paths {
+                let mut along = 0.0f32;
+                for seg in line.windows(2) {
+                    let (a, b) = (seg[0], seg[1]);
+                    let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+                    let mut s = 0.0;
+                    while s < len {
+                        let phase = along % (DASH + GAP);
+                        let step = if phase < DASH { DASH - phase } else { DASH + GAP - phase }.min(len - s);
+                        if phase < DASH {
+                            let at = |d: f32| {
+                                let f = d / len.max(1e-3);
+                                let (x, z) = (a[0] + (b[0] - a[0]) * f, a[2] + (b[2] - a[2]) * f);
+                                let y = (a[1] + (b[1] - a[1]) * f).max(self.terrain.height_at(x, z)) + 0.35;
+                                [x, y, -z]
+                            };
+                            for p in [at(s), at(s + step)] {
+                                lines.extend_from_slice(&[p[0], p[1], p[2], 1.0, 1.0, 1.0, 0.75]);
+                            }
+                        }
+                        s += step;
+                        along += step;
                     }
                 }
             }
