@@ -959,7 +959,8 @@ impl ReplayViewer {
 
         // Top bar: map, clock, playback controls, display settings.
         egui::Panel::top("viewer_top").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            // Wraps onto a second row on narrow screens (phones) instead of cutting off the buttons.
+            ui.horizontal_wrapped(|ui| {
                 ui.heading(format!("{} — {}", battle.map_display, battle.gameplay));
                 ui.separator();
                 if ui.selectable_label(!self.settings.view_3d, "2D").clicked() && self.settings.view_3d {
@@ -1039,7 +1040,11 @@ impl ReplayViewer {
 
         egui::Panel::bottom("viewer_bottom").show(ui, |ui| {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            // Narrow screens (phones): the time slider gets its own row below the buttons, and the
+            // buttons wrap onto more rows if they still don't fit, so every control stays visible.
+            let narrow = ui.available_width() < 640.0;
+            let mut scrubbed = false;
+            ui.horizontal_wrapped(|ui| {
                 // Link to this moment (time, 2D/3D, selected tank, 3D camera).
                 let now = ui.input(|i| i.time);
                 let link = share.clone();
@@ -1089,12 +1094,19 @@ impl ReplayViewer {
                 }
                 let elapsed = (t - battle.battle_start()).max(0.0);
                 ui.label(format!("{} / {}", fmt_clock(elapsed), fmt_clock(battle.duration - battle.battle_start())));
-                ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(100.0);
-                let scrub = ui.add(egui::Slider::new(&mut self.t, 0.0..=battle.duration).show_value(false));
-                if scrub.changed() && self.live_follow.is_some() {
-                    self.live_follow = Some(false);
+                if !narrow {
+                    ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(100.0);
+                    scrubbed = ui.add(egui::Slider::new(&mut self.t, 0.0..=battle.duration).show_value(false)).changed();
                 }
             });
+            if narrow {
+                ui.add_space(2.0);
+                ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(100.0);
+                scrubbed = ui.add(egui::Slider::new(&mut self.t, 0.0..=battle.duration).show_value(false)).changed();
+            }
+            if scrubbed && self.live_follow.is_some() {
+                self.live_follow = Some(false);
+            }
             ui.add_space(4.0);
         });
 

@@ -163,6 +163,10 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   minimap). If something is still missing: where on the map (screenshot) and in which battle.
 
 ### Done
+- R48 (user): on phones some controls of the viewer's bottom bar were cut off. Status: done: on narrow screens the
+  time slider gets its own row under the buttons, and the buttons wrap onto more rows when they still don't fit; the
+  top bar (2D/3D, Minimap, Display settings, clock) wraps too. Wide screens keep the single row. Checked at 375 px
+  (2D and 3D) and 1280 px.
 - R33 (user): the camera jumped when a second finger was added while dragging (Samsung Internet, 3D and 2D): what
   was under the first finger jumped to the second. Status: done (user confirmed). The views moved with egui's single
   pointer, which the browser can hand from one finger to another; gestures now follow every finger by its id and only
