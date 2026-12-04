@@ -399,14 +399,21 @@ impl Analysis {
                 self.player = p;
             }
         }
-        // Default: the player's clan, when they are in one (once, as soon as battles show it).
-        if !self.clan_default && !self.player.trim().is_empty() && !battles.is_empty() {
+        // The player's clan: the default (once, as soon as battles show it), and what "Clan" fills
+        // in while no tag is typed.
+        let me = self.player.trim();
+        let my_clan = (!me.is_empty())
+            .then(|| battles.iter().flat_map(|b| &b.roster).find(|p| p.name.eq_ignore_ascii_case(me) && !p.clan.is_empty()).map(|p| p.clan.clone()))
+            .flatten();
+        if !self.clan_default && !me.is_empty() && !battles.is_empty() {
             self.clan_default = true;
-            let me = self.player.trim();
-            let clan = battles.iter().flat_map(|b| &b.roster).find(|p| p.name.eq_ignore_ascii_case(me) && !p.clan.is_empty()).map(|p| p.clan.clone());
-            if let Some(c) = clan.filter(|_| !self.by_clan && self.clan.trim().is_empty()) {
-                self.clan = c;
+            if my_clan.is_some() {
                 self.by_clan = true;
+            }
+        }
+        if self.by_clan && self.clan.trim().is_empty() {
+            if let Some(c) = my_clan {
+                self.clan = c;
                 changed.player = true;
             }
         }
@@ -443,6 +450,9 @@ impl Analysis {
             ui.menu_button("\u{2B07}", |ui| {
                 ui.label(RichText::new("Seen most often").small().color(theme::MUTED));
                 let seen = if by_clan { frequent_clans(battles, 12) } else { frequent_players(battles, 12) };
+                if seen.is_empty() {
+                    ui.label(if by_clan { "None yet: pick a player under \"Player\" (\"Clan\" then uses their clan), or type a tag." } else { "None yet: type a player name." });
+                }
                 for p in seen {
                     if ui.button(if by_clan { format!("[{p}]") } else { p.clone() }).clicked() {
                         *(if by_clan { &mut self.clan } else { &mut self.player }) = p;
@@ -507,7 +517,7 @@ impl Analysis {
             let who = self.who();
             ui.label(match (who.is_empty(), self.by_clan) {
                 (true, false) => "Choose a player.".to_string(),
-                (true, true) => "Type a clan tag.".to_string(),
+                (true, true) => "Type a clan tag, or pick a player under \"Player\" first: \"Clan\" then uses their clan.".to_string(),
                 (false, _) => format!("No battles of {who} with these settings."),
             });
         } else {

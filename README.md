@@ -177,7 +177,10 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   re-upload with clan tags replaces a team list without them, so clans work for past uploads too. The window opens
   on the player's clan when they are in one (the default player: the app's most seen player, the website's
   signed-in or searched one); a player or clan typed in the window is kept. Checked on a local server: old uploads
-  got their CR_LE tags, and the window opened on "Clan: CR_LE".
+  got their CR_LE tags, and the window opened on "Clan: CR_LE". Amended (user: on the website "Clan" stayed empty,
+  nothing to pick): with no player known yet (not signed in, nothing searched) there is no clan to offer; "Clan" now
+  fills in the clan of the player picked under "Player" (also after switching), and the empty field and the empty
+  "Seen most often" list say so. The calendar opens on the period's month (it showed January 2026 with no battles).
 - R50 (user): upload many replays at once. Status: done: "Upload..." next to "Delete..." in the app's replay list
   offers "All shown" (every replay the list shows, its filters apply) and "N selected" (when any are selected);
   replays already on the server are left out, and the counts say how many are new. The first upload still asks for

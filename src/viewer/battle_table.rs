@@ -841,6 +841,11 @@ impl DatePicker {
     /// that have battles (marked with a dot). Returns the quick pick clicked, if one was.
     pub fn show(&mut self, ui: &mut egui::Ui, days: &BTreeSet<Day>, today: Option<Day>) -> Option<u32> {
         let dates_before = self.dates;
+        // Opens on the picked period's month, else the newest battle's, else this month.
+        if self.cal_month.is_none() {
+            let day = self.dates.map(|d| d.1).or_else(|| days.iter().next_back().copied()).or(today);
+            self.cal_month = day.map(|d| (d.0, d.1));
+        }
         let picked = self.calendar(ui, days);
         if self.dates != dates_before {
             self.quick = None;
