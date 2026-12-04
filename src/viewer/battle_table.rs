@@ -213,16 +213,10 @@ fn weekday(y: i32, m: u32, d: u32) -> u32 {
 struct Filters {
     /// Allowed values per text column (None = no filter).
     values: [Option<BTreeSet<String>>; NCOLS],
-    /// Inclusive date range.
-    dates: Option<(Day, Day)>,
+    /// Date range (calendar).
+    cal: DatePicker,
     /// Allowed range per number column.
     ranges: [Option<(i64, i64)>; NCOLS],
-    /// Calendar month being shown and a drag in progress.
-    cal_month: Option<(i32, u32)>,
-    cal_drag: Option<Day>,
-    /// While dragging a date range: the month arrow the pointer rests on (-1 / 1) and since when;
-    /// resting there turns the month, so a range can span several months.
-    cal_edge: Option<(i32, f64)>,
     search: [String; NCOLS],
     /// Filter menu that was just opened: its search field takes the keyboard.
     focus_search: Option<usize>,
@@ -284,7 +278,7 @@ pub enum Action<X> {
 }
 
 /// Filter (funnel) icon centred at `c`, half-width `r`.
-fn funnel(p: &egui::Painter, c: Pos2, r: f32, color: Color32) {
+pub fn funnel(p: &egui::Painter, c: Pos2, r: f32, color: Color32) {
     let top = c.y - r * 0.8;
     let mid = c.y + r * 0.1;
     let pts = vec![
@@ -309,7 +303,7 @@ impl Table {
     }
 
     pub fn any_filter(&self) -> bool {
-        self.f.values.iter().any(Option::is_some) || self.f.dates.is_some() || self.f.ranges.iter().any(Option::is_some)
+        self.f.values.iter().any(Option::is_some) || self.f.cal.dates.is_some() || self.f.ranges.iter().any(Option::is_some)
     }
 
     pub fn passes(&self, r: &impl BattleRow) -> bool {
@@ -320,7 +314,7 @@ impl Table {
                 }
             }
         }
-        if let Some((a, b)) = self.f.dates {
+        if let Some((a, b)) = self.f.cal.dates {
             match day_of(r.date()) {
                 Some(d) if d >= a && d <= b => {}
                 _ => return false,
@@ -380,7 +374,7 @@ impl Table {
         match col {
             DATE => {
                 if let Some(d) = day_of(&value) {
-                    self.f.dates = Some((d, d));
+                    self.f.cal.dates = Some((d, d));
                 }
             }
             c if is_num(c) => {
@@ -394,7 +388,7 @@ impl Table {
 
     fn clear(&mut self, col: usize) {
         match col {
-            DATE => self.f.dates = None,
+            DATE => self.f.cal.dates = None,
             c if is_num(c) => self.f.ranges[c] = None,
             _ => self.f.values[col] = None,
         }
@@ -402,7 +396,7 @@ impl Table {
 
     fn is_filtered(&self, col: usize) -> bool {
         match col {
-            DATE => self.f.dates.is_some(),
+            DATE => self.f.cal.dates.is_some(),
             c if is_num(c) => self.f.ranges[c].is_some(),
             _ => self.f.values[col].is_some(),
         }
@@ -462,7 +456,7 @@ impl Table {
                 }
             });
             if self.any_filter() && ui.small_button("Clear filters").clicked() {
-                self.f = Filters { cal_month: self.f.cal_month, ..Default::default() };
+                self.f = Filters { cal: DatePicker { dates: None, ..std::mem::take(&mut self.f.cal) }, ..Default::default() };
             }
         });
 
@@ -674,85 +668,128 @@ impl Table {
         for r in rows {
             *counts.entry(cell(r, c)).or_default() += 1;
         }
-        let f = &mut self.f;
-        let search = ui.add(egui::TextEdit::singleline(&mut f.search[c]).hint_text("Type to search"));
-        if f.focus_search == Some(c) {
-            search.request_focus();
-            f.focus_search = None;
-        }
-        ui.horizontal(|ui| {
-            if ui.small_button("All").clicked() {
-                f.values[c] = None;
-            }
-            if ui.small_button("None").clicked() {
-                f.values[c] = Some(BTreeSet::new());
-            }
-        });
-        let q = f.search[c].to_lowercase();
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for (v, n) in &counts {
-                if !q.is_empty() && !v.to_lowercase().contains(&q) {
-                    continue;
-                }
-                let mut on = f.values[c].as_ref().map(|s| s.contains(v)).unwrap_or(true);
-                if ui.checkbox(&mut on, format!("{}  ({n})", if v.is_empty() { "(empty)" } else { v })).changed() {
-                    match &mut f.values[c] {
-                        // Everything shown: a click means "only this one".
-                        None => f.values[c] = Some(BTreeSet::from([v.clone()])),
-                        Some(set) => {
-                            if on {
-                                set.insert(v.clone());
-                            } else {
-                                set.remove(v);
-                            }
-                            // Nothing or everything ticked = no filter.
-                            if set.is_empty() || set.len() == counts.len() {
-                                f.values[c] = None;
-                            }
-                        }
-                    }
-                }
-            }
-        });
+        let focus = self.f.focus_search.take_if(|f| *f == c).is_some();
+        value_checklist(ui, &mut self.f.values[c], &mut self.f.search[c], focus, &counts);
     }
 
     fn range_filter<T: BattleRow>(&mut self, ui: &mut egui::Ui, c: usize, rows: &[T]) {
-        let max_dmg = rows.iter().map(|r| num(r, c)).max().unwrap_or(0).max(1);
-        let (mut lo, mut hi) = self.f.ranges[c].unwrap_or((0, max_dmg));
-        // Two-handle range slider.
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(220.0), 26.0), Sense::click_and_drag());
-        let to_x = |v: i64| rect.left() + 8.0 + (v as f32 / max_dmg as f32) * (rect.width() - 16.0);
-        let to_v = |x: f32| (((x - rect.left() - 8.0) / (rect.width() - 16.0)).clamp(0.0, 1.0) * max_dmg as f32).round() as i64;
-        let p = ui.painter();
-        let y = rect.center().y;
-        p.line_segment([Pos2::new(rect.left() + 8.0, y), Pos2::new(rect.right() - 8.0, y)], Stroke::new(4.0_f32, theme::BG));
-        p.line_segment([Pos2::new(to_x(lo), y), Pos2::new(to_x(hi), y)], Stroke::new(4.0_f32, theme::ACCENT));
-        for v in [lo, hi] {
-            p.circle(Pos2::new(to_x(v), y), 7.0, theme::TEXT, Stroke::new(2.0_f32, theme::ACCENT));
-        }
-        if let Some(pt) = resp.interact_pointer_pos() {
-            if resp.dragged() || resp.clicked() {
-                let v = to_v(pt.x);
-                if (pt.x - to_x(lo)).abs() <= (pt.x - to_x(hi)).abs() {
-                    lo = v.min(hi);
-                } else {
-                    hi = v.max(lo);
-                }
-            }
-        }
-        ui.horizontal(|ui| {
-            ui.label("Min");
-            ui.add(egui::DragValue::new(&mut lo).range(0..=hi).speed(10.0));
-            ui.label("Max");
-            ui.add(egui::DragValue::new(&mut hi).range(lo..=max_dmg.max(lo)).speed(10.0));
-        });
-        self.f.ranges[c] = if lo == 0 && hi == max_dmg { None } else { Some((lo, hi)) };
+        let max = rows.iter().map(|r| num(r, c)).max().unwrap_or(0).max(1);
+        range_slider(ui, &mut self.f.ranges[c], max, 0);
     }
 
     fn date_filter<T: BattleRow>(&mut self, ui: &mut egui::Ui, rows: &[T]) {
         let days: BTreeSet<Day> = rows.iter().filter_map(|r| day_of(r.date())).collect();
+        self.f.cal.show(ui, &days);
+    }
+
+}
+
+
+/// A filter's value list: search field, All / None, a checkbox per value with its count.
+/// `allowed`: None = everything shown. `focus`: the search field takes the keyboard.
+pub fn value_checklist(ui: &mut egui::Ui, allowed: &mut Option<BTreeSet<String>>, search: &mut String, focus: bool, counts: &std::collections::BTreeMap<String, usize>) {
+    let field = ui.add(egui::TextEdit::singleline(search).hint_text("Type to search"));
+    if focus {
+        field.request_focus();
+    }
+    ui.horizontal(|ui| {
+        if ui.small_button("All").clicked() {
+            *allowed = None;
+        }
+        if ui.small_button("None").clicked() {
+            *allowed = Some(BTreeSet::new());
+        }
+    });
+    let q = search.to_lowercase();
+    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        for (v, n) in counts {
+            if !q.is_empty() && !v.to_lowercase().contains(&q) {
+                continue;
+            }
+            let mut on = allowed.as_ref().map(|s| s.contains(v)).unwrap_or(true);
+            if ui.checkbox(&mut on, format!("{}  ({n})", if v.is_empty() { "(empty)" } else { v })).changed() {
+                match allowed {
+                    // Everything shown: a click means "only this one".
+                    None => *allowed = Some(BTreeSet::from([v.clone()])),
+                    Some(set) => {
+                        if on {
+                            set.insert(v.clone());
+                        } else {
+                            set.remove(v);
+                        }
+                        // Nothing or everything ticked = no filter.
+                        if set.is_empty() || set.len() == counts.len() {
+                            *allowed = None;
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// A number filter: two-handle slider over 0..=max with Min / Max fields. Values are whole
+/// numbers shown with `decimals` decimals (e.g. 133 with 2 decimals = 1.33). None = no filter.
+pub fn range_slider(ui: &mut egui::Ui, range: &mut Option<(i64, i64)>, max: i64, decimals: usize) {
+    let max = max.max(1);
+    let (mut lo, mut hi) = range.unwrap_or((0, max));
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(220.0), 26.0), Sense::click_and_drag());
+    let to_x = |v: i64| rect.left() + 8.0 + (v as f32 / max as f32) * (rect.width() - 16.0);
+    let to_v = |x: f32| (((x - rect.left() - 8.0) / (rect.width() - 16.0)).clamp(0.0, 1.0) * max as f32).round() as i64;
+    let p = ui.painter();
+    let y = rect.center().y;
+    p.line_segment([Pos2::new(rect.left() + 8.0, y), Pos2::new(rect.right() - 8.0, y)], Stroke::new(4.0_f32, theme::BG));
+    p.line_segment([Pos2::new(to_x(lo), y), Pos2::new(to_x(hi), y)], Stroke::new(4.0_f32, theme::ACCENT));
+    for v in [lo, hi] {
+        p.circle(Pos2::new(to_x(v), y), 7.0, theme::TEXT, Stroke::new(2.0_f32, theme::ACCENT));
+    }
+    if let Some(pt) = resp.interact_pointer_pos() {
+        if resp.dragged() || resp.clicked() {
+            let v = to_v(pt.x);
+            if (pt.x - to_x(lo)).abs() <= (pt.x - to_x(hi)).abs() {
+                lo = v.min(hi);
+            } else {
+                hi = v.max(lo);
+            }
+        }
+    }
+    fn field(v: &mut i64, r: std::ops::RangeInclusive<i64>, max: i64, decimals: usize) -> egui::DragValue<'_> {
+        let scale = 10f64.powi(decimals as i32);
+        egui::DragValue::new(v)
+            .range(r)
+            .speed((max as f64 / 200.0).max(1.0))
+            .custom_formatter(move |n, _| format!("{:.*}", decimals, n / scale))
+            .custom_parser(move |t| t.trim().replace(',', ".").parse::<f64>().ok().map(|n| (n * scale).round()))
+    }
+    ui.horizontal(|ui| {
+        ui.label("Min");
+        ui.add(field(&mut lo, 0..=hi, max, decimals));
+        ui.label("Max");
+        let top = max.max(lo);
+        ui.add(field(&mut hi, lo..=top, max, decimals));
+    });
+    *range = if lo == 0 && hi == max { None } else { Some((lo, hi)) };
+}
+
+/// A date-range calendar (the list's date filter and the analysis period share it).
+#[derive(Default)]
+pub struct DatePicker {
+    /// Inclusive date range picked.
+    pub dates: Option<(Day, Day)>,
+    /// Month being shown and a drag in progress.
+    cal_month: Option<(i32, u32)>,
+    cal_drag: Option<Day>,
+    /// While dragging a date range: the month arrow the pointer rests on (-1 / 1) and since when;
+    /// resting there turns the month, so a range can span several months.
+    cal_edge: Option<(i32, f64)>,
+}
+
+impl DatePicker {
+    /// The calendar: click a day, drag across days (past the left / right edge for other
+    /// months), Shift-click to extend. `days`: the days that have battles (marked with a dot).
+    pub fn show(&mut self, ui: &mut egui::Ui, days: &BTreeSet<Day>) {
         let latest = days.iter().next_back().copied().unwrap_or((2026, 1, 1));
-        let f = &mut self.f;
+        let f = self;
         let (mut y, mut m) = f.cal_month.unwrap_or((latest.0, latest.1));
         let step = |y: &mut i32, m: &mut u32, dir: i32| {
             if dir < 0 {
@@ -865,8 +902,7 @@ impl Table {
             ui.set_max_width(grid.width());
             ui.add(egui::Label::new(RichText::new("Click a day or drag across days. Drag past the left or right edge for other months.").size(11.0).color(theme::MUTED)).wrap());
         });
-    }
-}
+    }}
 
 #[cfg(test)]
 mod tests {

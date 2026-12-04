@@ -898,8 +898,12 @@ impl WebApp {
             let signed_in = self.wg.as_ref().map(|w| w.player.split_once(':').map(|(_, n)| n.to_string()).unwrap_or_default()).unwrap_or_default();
             self.analysis.player = if signed_in.is_empty() { self.player.trim().to_string() } else { signed_in };
         }
+        // Local today: the server counts days back from now; the battles' own dates (and a
+        // calendar range) are then checked here.
+        let now = js_sys::Date::new_0();
+        let today = (now.get_full_year() as i32, now.get_month() + 1, now.get_date());
         if self.analysis_want.is_none() && !self.analysis.player.trim().is_empty() {
-            self.analysis_want = Some((self.analysis.player.trim().to_string(), self.analysis.days));
+            self.analysis_want = Some((self.analysis.player.trim().to_string(), self.analysis.server_days(today)));
         }
         if let Some(want) = self.analysis_want.clone().filter(|w| !self.analysis_loading && self.analysis_for.as_ref() != Some(w)) {
             self.analysis_loading = true;
@@ -915,10 +919,10 @@ impl WebApp {
             format!("Could not load: {}", self.analysis_error)
         };
         let data = std::mem::take(&mut self.analysis_data);
-        let changed = self.analysis.window(ctx, &data, None, &note, self.analysis_loading);
+        let changed = self.analysis.window(ctx, &data, Some(today), &note, self.analysis_loading);
         self.analysis_data = data;
         if (changed.player || changed.days) && !self.analysis.player.trim().is_empty() {
-            self.analysis_want = Some((self.analysis.player.trim().to_string(), self.analysis.days));
+            self.analysis_want = Some((self.analysis.player.trim().to_string(), self.analysis.server_days(today)));
         }
     }
 

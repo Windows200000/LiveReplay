@@ -413,6 +413,30 @@ impl App {
                     if ui.add_enabled(n > 0, egui::Button::new(label)).on_hover_text(tip).clicked() {
                         self.ask_delete(self.selected_paths());
                     }
+                    // Upload many at once: every replay the list shows (its filters apply) or the
+                    // selected ones; those already on the server are left out.
+                    ui.menu_button("Upload...", |ui| {
+                        let up = upload::uploaded();
+                        let new = |paths: Vec<String>| -> Vec<PathBuf> { paths.into_iter().filter(|p| !up.contains_key(&file_name(p))).map(PathBuf::from).collect() };
+                        let shown = new(self.entries.iter().filter(|e| self.table.passes(*e)).map(|e| e.path.clone()).collect());
+                        let selected = self.selected_paths();
+                        let n_sel = selected.len();
+                        let selected = new(selected);
+                        let mut go = None;
+                        if ui.add_enabled(!shown.is_empty(), egui::Button::new(format!("All shown ({} not uploaded yet)", shown.len()))).on_hover_text("Every replay the list shows, with its filters").clicked() {
+                            go = Some(shown);
+                        }
+                        let label = if n_sel == 0 { "Selected (none selected)".to_string() } else { format!("{n_sel} selected ({} not uploaded yet)", selected.len()) };
+                        if ui.add_enabled(!selected.is_empty(), egui::Button::new(label)).on_hover_text("Ctrl-click / Shift-click selects several, Ctrl+A all shown").clicked() {
+                            go = Some(selected);
+                        }
+                        if let Some(paths) = go {
+                            self.request_upload(paths);
+                            ui.close();
+                        }
+                    })
+                    .response
+                    .on_hover_text("Upload the replays the list shows, or the selected ones, to wot.arne.my");
                     let up = self.uploader.status.lock().unwrap().clone();
                     let line = if up.line.is_empty() { self.status.clone() } else { format!("{}   {}", self.status, up.line) };
                     // One line, cut to the free space (long errors used to run over the buttons).
@@ -490,14 +514,7 @@ impl App {
                 self.sort = (col, desc);
                 self.sort_entries();
             }
-            Action::Other(Extra::Upload(paths)) => {
-                let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-                if self.cfg.upload_consent {
-                    self.uploader.upload(paths);
-                } else {
-                    self.consent = Some(paths);
-                }
-            }
+            Action::Other(Extra::Upload(paths)) => self.request_upload(paths.into_iter().map(PathBuf::from).collect()),
             Action::Other(Extra::Delete(paths)) => self.ask_delete(paths),
             Action::Other(Extra::CopyLink(path)) => {
                 let name = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
@@ -658,6 +675,19 @@ impl App {
     /// The selected replays that pass the list's filters.
     fn selected_paths(&self) -> Vec<String> {
         self.table.selection(&self.entries, self.selected).into_iter().filter_map(|i| self.entries.get(i)).map(|e| e.path.clone()).collect()
+    }
+
+    /// Upload these replays (after asking for consent the first time).
+    fn request_upload(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        if self.cfg.upload_consent {
+            self.status = format!("Uploading {} replays", paths.len());
+            self.uploader.upload(paths);
+        } else {
+            self.consent = Some(paths);
+        }
     }
 
     fn ask_delete(&mut self, paths: Vec<String>) {

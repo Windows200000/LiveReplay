@@ -163,6 +163,19 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   minimap). If something is still missing: where on the map (screenshot) and in which battle.
 
 ### Done
+- R50 (user): upload many replays at once. Status: done: "Upload..." next to "Delete..." in the app's replay list
+  offers "All shown" (every replay the list shows, its filters apply) and "N selected" (when any are selected);
+  replays already on the server are left out, and the counts say how many are new. The first upload still asks for
+  consent.
+- R49 (user): the win-rate analysis gets the replay list's calendar for its period, and its result columns the
+  list's sort and filter options. Status: done: the list's calendar is now a shared widget (`DatePicker`); the
+  analysis has a "Calendar" button next to the period (click a day, drag across days, Shift-click to extend, other
+  months by the arrows or by dragging past the edge); the period then shows the picked dates. Each column header
+  sorts on click and has a funnel: the name column a searchable checklist, the number columns a min/max slider (win
+  rate to 0.1%, the 95% range by its lower end, per battle to 0.01), shared with the list; right-click a cell to
+  filter by its value or sort by its column; "Clear filters"; "N of M rows". Filters are kept per tab. On the website
+  the server is asked for enough days to cover the period and the battles' own dates are then checked. Checked on a
+  local server: a range across November and December, right-click filter by win rate, the funnel's slider.
 - R48 (user): on phones some controls of the viewer's bottom bar were cut off. Status: done: on narrow screens the
   time slider gets its own row under the buttons, and the buttons wrap onto more rows when they still don't fit; the
   top bar (2D/3D, Minimap, Display settings, clock) wraps too. Wide screens keep the single row. Checked at 375 px
