@@ -166,7 +166,10 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
 - R50 (user): upload many replays at once. Status: done: "Upload..." next to "Delete..." in the app's replay list
   offers "All shown" (every replay the list shows, its filters apply) and "N selected" (when any are selected);
   replays already on the server are left out, and the counts say how many are new. The first upload still asks for
-  consent.
+  consent. Amended (user: 69 of 532 failed with "429: too many requests"): the server's speed limit per address is
+  kept (abuse protection); the app now waits and sends the same replay again (5 s, then longer, up to 2 minutes;
+  the server reuses the same entry, so no duplicates). When the server's daily limit is reached, the batch stops and
+  says how many are left for tomorrow.
 - R49 (user): the win-rate analysis gets the replay list's calendar for its period, and its result columns the
   list's sort and filter options. Status: done: the list's calendar is now a shared widget (`DatePicker`); the
   analysis has a "Calendar" button next to the period (click a day, drag across days, Shift-click to extend, other

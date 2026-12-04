@@ -407,19 +407,42 @@ impl Worker {
                 Ok(Job::Replays(paths)) => {
                     let n = paths.len();
                     let (mut ok, mut failed) = (0, 0);
+                    let mut stopped = None;
                     for (i, p) in paths.iter().enumerate() {
-                        self.say(format!("Uploading {}/{n}", i + 1));
-                        match self.upload_replay(p, None) {
-                            Ok(_) => ok += 1,
-                            Err(e) => {
-                                failed += 1;
-                                self.say(format!("Upload failed: {e}"));
+                        if stopped.is_none() {
+                            // The server limits how fast one address may send ("too many requests"):
+                            // then wait and try the same replay again, a little longer each time.
+                            let mut wait = 5;
+                            loop {
+                                self.say(format!("Uploading {}/{n}", i + 1));
+                                match self.upload_replay(p, None) {
+                                    Ok(_) => ok += 1,
+                                    Err(e) if e.contains("limit reached for today") => {
+                                        stopped = Some(e);
+                                        failed += 1;
+                                    }
+                                    Err(e) if e.contains("429") && e.contains("too many requests") && wait <= 120 => {
+                                        self.say(format!("Uploading {}/{n}: the server asks to slow down, trying again in {wait} s", i + 1));
+                                        std::thread::sleep(Duration::from_secs(wait));
+                                        wait *= 2;
+                                        continue;
+                                    }
+                                    Err(e) => {
+                                        failed += 1;
+                                        self.say(format!("Upload failed: {e}"));
+                                    }
+                                }
+                                break;
                             }
+                        } else {
+                            failed += 1;
                         }
                         let mut s = self.status.lock().unwrap();
                         s.queued = s.queued.saturating_sub(1);
                     }
-                    if failed == 0 {
+                    if let Some(e) = stopped {
+                        self.say(format!("Uploaded {ok}; the server's daily limit was reached ({e}): {failed} not uploaded, try those again tomorrow (Upload... skips the ones already uploaded)"));
+                    } else if failed == 0 {
                         self.say(format!("Uploaded {ok} replay{}", if ok == 1 { "" } else { "s" }));
                     } else {
                         let last = self.status.lock().unwrap().line.clone();
