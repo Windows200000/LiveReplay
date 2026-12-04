@@ -118,6 +118,54 @@ fn clean(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
 }
 
+/// Clan tags by lower-case player name, from a replay's first block (the battle's start: every
+/// player's name and `clanAbbrev`). Empty when the file is missing or not a replay.
+fn replay_clans(path: &Path) -> HashMap<String, String> {
+    use std::io::Read;
+    let mut out = HashMap::new();
+    let Ok(mut f) = std::fs::File::open(path) else { return out };
+    // Magic, block count, length of the first block.
+    let mut head = [0u8; 12];
+    if f.read_exact(&mut head).is_err() || head[0..4] != [0x12, 0x32, 0x34, 0x11] {
+        return out;
+    }
+    let len = u32::from_le_bytes([head[8], head[9], head[10], head[11]]) as usize;
+    if len == 0 || len > 4 << 20 {
+        return out;
+    }
+    let mut block = vec![0; len];
+    if f.read_exact(&mut block).is_err() {
+        return out;
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&block) else { return out };
+    for p in v.get("vehicles").and_then(|x| x.as_object()).into_iter().flat_map(|m| m.values()) {
+        if let (Some(name), Some(clan)) = (p.get("name").and_then(|x| x.as_str()), p.get("clanAbbrev").and_then(|x| x.as_str())) {
+            let clan = clean(clan, 12);
+            if !clan.is_empty() {
+                out.insert(name.to_lowercase(), clan);
+            }
+        }
+    }
+    out
+}
+
+/// Fills the clan tags of a team list that has none from the battle's stored replay. Returns
+/// whether it changed.
+fn fill_clans(s: &mut Stored, replay: &Path) -> bool {
+    if s.roster.is_empty() || s.roster.iter().any(|r| !r.clan.is_empty()) {
+        return false;
+    }
+    let clans = replay_clans(replay);
+    let mut changed = false;
+    for r in &mut s.roster {
+        if let Some(c) = clans.get(&r.name.to_lowercase()) {
+            r.clan = c.clone();
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// A player name as the game allows it (letters, digits, `_`, `-`; up to 32 characters).
 fn valid_player(p: &str) -> bool {
     let n = p.chars().count();
@@ -445,7 +493,11 @@ impl App {
         for e in std::fs::read_dir(data.join("battles")).into_iter().flatten().flatten() {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "json") {
-                if let Some(s) = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<Stored>(&b).ok()) {
+                if let Some(mut s) = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<Stored>(&b).ok()) {
+                    // Uploaded before clan tags were kept: take them from the stored replay.
+                    if fill_clans(&mut s, &p.with_extension("wotreplay")) {
+                        write_json(&p, &s);
+                    }
                     if s.deleted > 0 {
                         st.deleted.insert(s.info.id.clone(), s);
                     } else {
@@ -1647,6 +1699,7 @@ fn put_replay(app: &App, rq: &mut Request, v: Visitor, id: &str) -> Reply {
     }
     let Some(s) = st.battles.get_mut(id) else { return Reply::err(404, "not found") };
     Arc::make_mut(&mut s.info).replay_size = r.size;
+    fill_clans(s, &app.data.join("battles").join(format!("{id}.wotreplay")));
     let s = s.clone();
     app.save_battle(&s);
     Reply::json(&s.info)
@@ -1827,7 +1880,9 @@ fn new_battle(app: &App, rq: &mut Request, v: Visitor) -> Reply {
             s.allies = allies.clone();
             changed = true;
         }
-        if s.roster.is_empty() && !roster.is_empty() {
+        // A team list, or one with clan tags where the stored one has none.
+        let has_clans = |r: &[livereplay_api::RosterPlayer]| r.iter().any(|p| !p.clan.is_empty());
+        if !roster.is_empty() && (s.roster.is_empty() || (!has_clans(&s.roster) && has_clans(&roster))) {
             s.roster = roster.clone();
             changed = true;
         }

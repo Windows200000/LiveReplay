@@ -229,6 +229,8 @@ pub struct Analysis {
     /// Analyse a clan (its tag in `clan`) instead of a player.
     pub by_clan: bool,
     pub clan: String,
+    /// The default (the player's clan, when they are in one) was chosen.
+    clan_default: bool,
     /// Last N days (0 = all).
     pub days: u32,
     /// Only battles whose mode contains this ("" = all modes).
@@ -321,6 +323,7 @@ impl Default for Analysis {
             player: String::new(),
             by_clan: false,
             clan: String::new(),
+            clan_default: false,
             days: 14,
             mode: "Skirmish".into(),
             cal: DatePicker::default(),
@@ -396,6 +399,17 @@ impl Analysis {
                 self.player = p;
             }
         }
+        // Default: the player's clan, when they are in one (once, as soon as battles show it).
+        if !self.clan_default && !self.player.trim().is_empty() && !battles.is_empty() {
+            self.clan_default = true;
+            let me = self.player.trim();
+            let clan = battles.iter().flat_map(|b| &b.roster).find(|p| p.name.eq_ignore_ascii_case(me) && !p.clan.is_empty()).map(|p| p.clan.clone());
+            if let Some(c) = clan.filter(|_| !self.by_clan && self.clan.trim().is_empty()) {
+                self.clan = c;
+                self.by_clan = true;
+                changed.player = true;
+            }
+        }
         let mut open = self.open;
         let narrow = ctx.content_rect().width() < 700.0;
         egui::Window::new("Win rate analysis")
@@ -404,6 +418,10 @@ impl Analysis {
             .resizable(true)
             .collapsible(false)
             .show(ctx, |ui| self.contents(ui, battles, today, note, busy, &mut changed));
+        // A player or clan the user picked is kept (no clan default over it).
+        if changed.player {
+            self.clan_default = true;
+        }
         self.open = open;
         changed
     }

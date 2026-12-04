@@ -172,6 +172,12 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   the team lists (app: read from the replay, its replay index is rebuilt once; server: stored with uploads,
   `/api/analysis?clan=TAG`), so on the website clans work for battles uploaded from this version on (or uploaded
   again). Checked on a local server: Teammates with the player, All tanks with the enemy's loss, the clan query.
+  Amended (user: clan didn't work, "we're all CR_LE"; clan should be the default): the server now takes the clan
+  tags of battles uploaded earlier from their stored replays (once, at start; also when a replay arrives), and a
+  re-upload with clan tags replaces a team list without them, so clans work for past uploads too. The window opens
+  on the player's clan when they are in one (the default player: the app's most seen player, the website's
+  signed-in or searched one); a player or clan typed in the window is kept. Checked on a local server: old uploads
+  got their CR_LE tags, and the window opened on "Clan: CR_LE".
 - R50 (user): upload many replays at once. Status: done: "Upload..." next to "Delete..." in the app's replay list
   offers "All shown" (every replay the list shows, its filters apply) and "N selected" (when any are selected);
   replays already on the server are left out, and the counts say how many are new. The first upload still asks for
