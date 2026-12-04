@@ -161,16 +161,15 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   that mask. For the Prokhorovka Skirmishes the server's mask is Encounter's, and with it the game itself hides the
   west village (it exists only in Onslaught); every other building there is drawn (checked against the Onslaught
   minimap). If something is still missing: where on the map (screenshot) and in which battle.
-- R33 (user): the camera jumped when a second finger was added while dragging (Samsung Internet, 3D and 2D): what
-  was under the first finger jumped to the second. Status: fixed again, waiting for the user to check. The views
-  moved with egui's single pointer, which the browser can hand from one finger to another; gestures now follow
-  every finger by its id and only count fingers that were down in both frames, so adding or lifting a finger moves
-  nothing (checked with simulated touches, including a browser listing the new finger first).
-- R39 (user): in DuckDuckGo on phones the page scrolled while moving the 3D view or the battle list. Status: fixed
-  again, waiting for the user to check. Stopping the touches' default wasn't enough; now the page can't scroll at
-  all while a finger is on the viewer (it keeps its scroll position; the swipe strip works as before).
 
 ### Done
+- R33 (user): the camera jumped when a second finger was added while dragging (Samsung Internet, 3D and 2D): what
+  was under the first finger jumped to the second. Status: done (user confirmed). The views moved with egui's single
+  pointer, which the browser can hand from one finger to another; gestures now follow every finger by its id and only
+  count fingers that were down in both frames, so adding or lifting a finger moves nothing.
+- R39 (user): in DuckDuckGo on phones the page scrolled while moving the 3D view or the battle list. Status: closed
+  (user): still happens, most likely a DuckDuckGo quirk a page can't prevent. The page is kept from scrolling while a
+  finger is on the viewer; that stays in.
 - R35 (user): the showcase video rendered again (v3, not in the repo): greenery on in the 3D shots, off in the shot
   that follows a shell; recorded with the tank outlines (R41).
 - R29 (user): a building seemed missing at https://wot.arne.my/b/nd8x28uaya?t=0.0&v=3d&cam=104.6,21.1,1.568,0.776,17.
