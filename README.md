@@ -163,6 +163,19 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   minimap). If something is still missing: where on the map (screenshot) and in which battle.
 
 ### Done
+- R53 (user): a missing replay felt wrong: the app should find out how the game saves replays (its settings) and
+  log that, else ask where the replays are (none saved, another folder, ...) without moving where the battle being
+  played is read from; the decision is logged on the server. Status: done: the app reads the game's own setting
+  ("Battle replays", `replayPrefs/replayEnabled` in `preferences.xml`: off / last / all) at start, at each battle and
+  when settings change, and tells the server whenever it changed (`POST /api/me/replays`, appended with the
+  uploader's player names to `replay_settings.log` on the server and printed in its log). "Last": the copies from
+  R52, no question; "off": a note to turn it on. Only when the setting can't be read, or the game should save all
+  replays but none came within 2 minutes of a live battle, the app asks "Where are your replays?": "The game saves
+  no replays" (the app keeps its own copies), "They are saved in another folder" (a new "Finished replays" folder,
+  also in Settings; the replay list and the replay after a live battle are taken from there, the battle being
+  played is still read from the replays folder), or "Ask me again next time". The answer is kept and logged on the
+  server the same way. Checked: the setting is read from this PC's game (all) and from the other encodings (unit
+  test); the server logs a report with the player names and refuses wrong values or a missing key.
 - R52 (user): ZyneasAndFerb's uploads never have a result or stats. Status: done: all 28 of their battles were
   live uploads whose finished replay never followed (1 got a replay, without results), and their team lists had only
   their own team. This fits the game's replays setting "Last": the game then keeps only `temp.wotreplay` and writes

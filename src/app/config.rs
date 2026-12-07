@@ -8,8 +8,16 @@ use std::path::PathBuf;
 pub struct Config {
     /// World of Tanks install folder.
     pub game_dir: String,
-    /// Folder with the .wotreplay files.
+    /// Folder with the .wotreplay files (the game records the battle being played here too:
+    /// `temp.wotreplay`).
     pub replays_dir: String,
+    /// Where finished replays end up, when not in `replays_dir` (moved by a tool); "" = there.
+    /// The battle being played is still read from `replays_dir`.
+    pub finished_replays_dir: String,
+    /// What the user said when no finished replay came: "" = not asked (the game's own setting
+    /// counts), "none" = the game keeps none (only the last, overwritten), "folder" = they are in
+    /// `finished_replays_dir`.
+    pub replays_saving: String,
     /// Linux only: Bottles bottle the game runs in (for "Watch in game").
     pub bottle: String,
     /// Upload the battles played to the LiveReplay server (off unless the user turns it on).
@@ -43,6 +51,8 @@ impl Default for Config {
         Config {
             game_dir: String::new(),
             replays_dir: String::new(),
+            finished_replays_dir: String::new(),
+            replays_saving: String::new(),
             bottle: String::new(),
             upload_live: false,
             upload_3d_during_battle: false,
@@ -64,6 +74,11 @@ fn path() -> Option<PathBuf> {
 }
 
 impl Config {
+    /// The folder with the finished replays (the replay list, the replay after a live battle).
+    pub fn finished_dir(&self) -> PathBuf {
+        PathBuf::from(if self.finished_replays_dir.trim().is_empty() { &self.replays_dir } else { self.finished_replays_dir.trim() })
+    }
+
     /// Saved settings, with empty paths filled in from the detected game install.
     pub fn load() -> Self {
         let mut c: Config = Self::read_saved().unwrap_or_else(Self::from_old_ini);

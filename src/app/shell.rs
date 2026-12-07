@@ -22,6 +22,9 @@ pub struct App {
     scan: Option<mpsc::Receiver<ScanEvent>>,
     /// Settings window: Some(edited copy) while open.
     editing: Option<Config>,
+    /// The question where the replays are (no finished replay came after a live battle): the
+    /// folder typed so far.
+    replays_ask: Option<String>,
     viewer: Option<ReplayViewer>,
     /// Game data shared between viewers (loaded once).
     engine: Option<Arc<Engine>>,
@@ -185,6 +188,7 @@ impl Default for App {
             selected: None,
             scan: None,
             editing: None,
+            replays_ask: None,
             viewer: None,
             engine: None,
             first_frame: true,
@@ -201,7 +205,7 @@ impl Default for App {
 
 impl App {
     fn rescan(&mut self) {
-        self.scan = Some(library::scan(PathBuf::from(&self.cfg.replays_dir), self.cfg.game_dir.clone()));
+        self.scan = Some(library::scan(self.cfg.finished_dir(), self.cfg.game_dir.clone()));
     }
 
     /// The selected replays by path (row indices change when the list is re-read or re-sorted).
@@ -869,6 +873,50 @@ impl App {
     }
 
     /// The third-party licences, built into the app (THIRD_PARTY_LICENSES.md).
+    /// No finished replay came after a live battle although the game should have saved one: where
+    /// are the replays? The answer is kept (and reported to the server, which logs it).
+    fn replays_question(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.uploader.status.lock().unwrap().ask_replays) && self.replays_ask.is_none() {
+            self.replays_ask = Some(String::new());
+        }
+        let Some(mut folder) = self.replays_ask.take() else { return };
+        let mut answer: Option<Config> = None;
+        let mut open = true;
+        egui::Window::new("Where are your replays?").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(format!("LiveReplay found no replay of your last battle in {}.", self.cfg.finished_dir().display()));
+            ui.label(RichText::new("Your battles were uploaded live; with the replay they also get their result and the whole enemy team.").small().color(Color32::from_gray(160)));
+            ui.add_space(6.0);
+            if ui.button("The game saves no replays (only the last one, or none)").on_hover_text("LiveReplay then keeps a copy of each finished battle itself. To get replays from the game: its settings, \"Battle replays\": all.").clicked() {
+                answer = Some(Config { replays_saving: "none".into(), ..self.cfg.clone() });
+            }
+            ui.add_space(4.0);
+            ui.label("They are saved in another folder:");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut folder).hint_text("folder with the .wotreplay files").desired_width(330.0));
+                let dir = PathBuf::from(folder.trim());
+                let ok = !folder.trim().is_empty() && dir.is_dir();
+                if ui.add_enabled(ok, egui::Button::new("Use this folder")).on_hover_text("Only for finished replays: the battle being played is still read from the replays folder").clicked() {
+                    answer = Some(Config { replays_saving: "folder".into(), finished_replays_dir: folder.trim().to_string(), ..self.cfg.clone() });
+                }
+            });
+            ui.label(RichText::new(format!("The battle being played stays read from {}.", self.cfg.replays_dir)).small().color(Color32::from_gray(160)));
+            ui.add_space(6.0);
+            if ui.button("Ask me again next time").clicked() {
+                answer = Some(self.cfg.clone());
+            }
+        });
+        match answer {
+            Some(new) => {
+                if new != self.cfg {
+                    self.apply_settings(new);
+                }
+            }
+            None if open => self.replays_ask = Some(folder),
+            None => {}
+        }
+    }
+
     fn licences_window(&mut self, ctx: &egui::Context) {
         if !self.licences_open {
             return;
@@ -988,6 +1036,9 @@ impl App {
                         ui.end_row();
                         ui.label("Replays folder");
                         typing |= ui.add(egui::TextEdit::singleline(&mut draft.replays_dir).desired_width(400.0)).has_focus();
+                        ui.end_row();
+                        ui.label("Finished replays").on_hover_text("Only if a tool moves the finished replays somewhere else; empty: the replays folder. The battle being played is always read from the replays folder.");
+                        typing |= ui.add(egui::TextEdit::singleline(&mut draft.finished_replays_dir).hint_text("same as the replays folder").desired_width(400.0)).has_focus();
                         ui.end_row();
                         if !cfg!(windows) {
                             ui.label("Bottles bottle");
@@ -1302,7 +1353,7 @@ impl App {
         self.updater.set_options(self.cfg.update_notify, self.cfg.auto_update && Updater::can_install());
         self.cfg.save();
         self.uploader.set_config(self.cfg.clone());
-        if self.cfg.replays_dir != before.replays_dir || self.cfg.game_dir != before.game_dir {
+        if self.cfg.replays_dir != before.replays_dir || self.cfg.game_dir != before.game_dir || self.cfg.finished_replays_dir != before.finished_replays_dir {
             self.rescan();
         }
     }
@@ -1569,6 +1620,7 @@ impl eframe::App for App {
         self.library_page(ui);
         self.settings_window(ctx);
         self.licences_window(ctx);
+        self.replays_question(ctx);
         self.gate_window(ctx);
         self.consent_window(ctx);
         self.delete_window(ctx);

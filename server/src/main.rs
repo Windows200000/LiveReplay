@@ -118,6 +118,28 @@ fn clean(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
 }
 
+/// How an app's replays are saved (the game's setting, or what its user said when no finished
+/// replay came), appended to `replay_settings.log` (one JSON line each) and printed.
+fn replay_saving_report(app: &App, owner: &str, q: &str) -> Reply {
+    let pick = |k: &str, allowed: &[&str]| query(q, k).filter(|x| allowed.contains(&x.as_str()));
+    let (Some(saving), Some(source), Some(folder)) = (
+        pick("saving", &["all", "last", "off", "unknown"]),
+        pick("source", &["game", "user"]),
+        pick("folder", &["default", "other"]),
+    ) else {
+        return Reply::err(400, "saving, source and folder required");
+    };
+    let game = pick("game", &["all", "last", "off", "unknown"]).unwrap_or_default();
+    let players: Vec<String> = app.st().claims.iter().filter(|(_, k)| *k == owner).map(|(n, _)| n.clone()).collect();
+    let line = serde_json::json!({ "at": now(), "owner": &owner[..owner.len().min(12)], "players": players, "saving": saving, "source": source, "folder": folder, "game": game });
+    eprintln!("replay setting: {line}");
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(app.data.join("replay_settings.log")) {
+        let _ = writeln!(f, "{line}");
+    }
+    Reply::json(&line)
+}
+
 /// Clan tags by lower-case player name, from a replay's first block (the battle's start: every
 /// player's name and `clanAbbrev`). Empty when the file is missing or not a replay.
 fn replay_clans(path: &Path) -> HashMap<String, String> {
@@ -1403,6 +1425,13 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
                 code_expiries: st.codes.values().filter(|c| c.owner == owner && c.expires > t).map(|c| c.expires).collect(),
                 verified: st.verified.keys().filter(|c| st.claims.get(*c) == Some(&owner)).cloned().collect(),
             })
+        }
+        (Method::Post, ["api", "me", "replays"]) => {
+            let Some(owner) = key_hash(rq) else { return Reply::err(401, "key required") };
+            if !app.guard.heavy(v) {
+                return Reply::err(429, "too many requests");
+            }
+            replay_saving_report(app, &owner, q)
         }
         (Method::Delete, ["api", "me"]) => {
             let Some(owner) = key_hash(rq) else { return Reply::err(401, "key required") };

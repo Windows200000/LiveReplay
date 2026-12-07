@@ -335,6 +335,9 @@ fn remember(file_name: &str, id: &str) {
 
 #[derive(Default, Clone)]
 pub struct Status {
+    /// No finished replay came after a live battle although the game should save one: ask the
+    /// user where the replays are (the app shows the question and clears this).
+    pub ask_replays: bool,
     /// One line for the replay list's status area.
     pub line: String,
     /// Queued past replays still to send.
@@ -420,6 +423,7 @@ impl Worker {
     }
 
     fn run(mut self, rx: mpsc::Receiver<Job>) {
+        self.report_replay_saving();
         if self.live.load(Ordering::Relaxed) {
             if let Err(e) = self.catch_up() {
                 self.say(format!("Upload: {e}"));
@@ -427,7 +431,10 @@ impl Worker {
         }
         loop {
             match rx.recv_timeout(LIVE_EVERY) {
-                Ok(Job::Config(c)) => self.cfg = c,
+                Ok(Job::Config(c)) => {
+                    self.cfg = c;
+                    self.report_replay_saving();
+                }
                 Ok(Job::Replays(paths)) => {
                     let n = paths.len();
                     let (mut ok, mut failed) = (0, 0);
@@ -482,7 +489,7 @@ impl Worker {
                 self.resync_if_due();
                 if crate::replay::cached_results::archive_new() > 0 && !self.cfg.replays_dir.is_empty() {
                     // A complete replay of a battle whose results were just archived teaches the layout.
-                    crate::replay::cached_results::learn_from_folder(std::path::Path::new(&self.cfg.replays_dir));
+                    crate::replay::cached_results::learn_from_folder(&self.cfg.finished_dir());
                 }
                 self.retry_pending();
             }
@@ -809,6 +816,7 @@ impl Worker {
                 let key = (battle.map.clone(), battle.recorder_vehicle.unwrap_or(0));
                 if self.current.as_ref().map_or(true, |c| c.key != key || len < c.last_len) {
                     self.finish_previous();
+                    self.report_replay_saving();
                     let (ids, me) = (battle.vehicles.keys().copied().collect(), battle.recorder_vehicle.unwrap_or(0));
                     self.current = Some(LiveUpload { id: None, key, sent_until: 0.0, last_len: 0, started: SystemTime::now(), ended: None, changed: Instant::now(), interrupted: false, finished: false, ids, me, kept: false });
                     set_marker(SystemTime::now());
@@ -871,15 +879,7 @@ impl Worker {
                 }
                 // The game writes the replay under its final name when the battle is left.
                 let started = c.started;
-                let newest = std::fs::read_dir(&dir)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter(|e| e.path().extension().is_some_and(|x| x == "wotreplay"))
-                    .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-                    .filter(|(m, _)| *m >= started)
-                    .max_by_key(|(m, _)| *m)
-                    .map(|(_, p)| p);
+                let newest = newest_replay(&self.cfg, started);
                 if let Some(p) = newest {
                     // Give the game a moment to finish writing it.
                     if ended.elapsed() > Duration::from_secs(5) {
@@ -891,11 +891,44 @@ impl Worker {
                         self.say("Battle uploaded");
                     }
                 } else if ended.elapsed() > FINAL_WAIT {
+                    // The game should have saved one: ask where the replays are (unless the user said).
+                    let game = super::game_prefs::replay_saving();
+                    if self.cfg.replays_saving.is_empty() && !matches!(game, super::game_prefs::ReplaySaving::Last | super::game_prefs::ReplaySaving::Off) {
+                        self.status.lock().unwrap().ask_replays = true;
+                    }
                     self.finish_previous();
                 }
             }
         }
         Ok(())
+    }
+
+    /// Tells the server (it logs it) how this PC's replays are saved, when that changed: the game's
+    /// setting, or what the user said when no finished replay came.
+    fn report_replay_saving(&mut self) {
+        if self.cfg.upload_key.is_empty() || !self.cfg.upload_consent {
+            return;
+        }
+        let game = super::game_prefs::replay_saving();
+        let (saving, source) = match self.cfg.replays_saving.as_str() {
+            "none" => ("last", "user"),
+            "folder" => ("all", "user"),
+            _ => (game.name(), "game"),
+        };
+        let folder = if self.cfg.finished_replays_dir.trim().is_empty() { "default" } else { "other" };
+        let q = format!("saving={saving}&source={source}&folder={folder}&game={}", game.name());
+        let file = crate::dirs::config_dir().map(|d| d.join("replays_reported.txt"));
+        if file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).as_deref() == Some(q.as_str()) {
+            return;
+        }
+        if post_bytes(&self.cfg.upload_key, &format!("/api/me/replays?{q}"), &[]).is_ok() {
+            if let Some(f) = file {
+                let _ = std::fs::write(f, &q);
+            }
+        }
+        if game == super::game_prefs::ReplaySaving::Off && source == "game" {
+            self.say("The game records no battles (its setting \"Battle replays\" is off): turn it on to upload them");
+        }
     }
 
     /// The game keeps only `temp.wotreplay` (and overwrites it with the next battle): upload a
@@ -940,15 +973,7 @@ impl Worker {
         let Some(started) = read_marker() else { return Ok(()) };
         let dir = PathBuf::from(&self.cfg.replays_dir);
         let since = std::time::UNIX_EPOCH + Duration::from_secs(started.saturating_sub(60));
-        let replay = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "wotreplay") && e.file_name() != "temp.wotreplay")
-            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-            .filter(|(m, _)| *m >= since)
-            .max_by_key(|(m, _)| *m)
-            .map(|(_, p)| p);
+        let replay = newest_replay(&self.cfg, since);
         if let Some(p) = replay {
             if !uploaded().contains_key(&file_name(&p)) {
                 self.say("Uploading the battle played while LiveReplay was closed");
@@ -1055,6 +1080,22 @@ impl Worker {
             save_pending(&self.pending);
         }
     }
+}
+
+/// The newest finished replay written since `since` (not the recording in progress), in the
+/// replays folder or the folder for finished replays.
+fn newest_replay(cfg: &Config, since: SystemTime) -> Option<PathBuf> {
+    let mut dirs = vec![PathBuf::from(&cfg.replays_dir)];
+    if cfg.finished_dir() != dirs[0] {
+        dirs.push(cfg.finished_dir());
+    }
+    dirs.iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "wotreplay") && e.file_name() != "temp.wotreplay")
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .filter(|(m, _)| *m >= since)
+        .max_by_key(|(m, _)| *m)
+        .map(|(_, p)| p)
 }
 
 /// How often battles without results on the server are compared with the replays here.
