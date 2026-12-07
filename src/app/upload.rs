@@ -1229,6 +1229,18 @@ mod tests {
         assert!(server_contact().is_ok());
     }
 
+    /// This PC's real settings against the server: the replay setting is reported (and remembered).
+    #[test]
+    #[ignore]
+    fn reports_replay_saving() {
+        let cfg = Config::load();
+        println!("key {} consent {} game {:?}", cfg.upload_key.len(), cfg.upload_consent, super::super::game_prefs::replay_saving());
+        let mut w = Worker { cfg, status: Default::default(), live: Default::default(), checked: HashSet::new(), votes: HashMap::new(), current: None, last_archive: Instant::now(), pending: Vec::new() };
+        w.report_replay_saving();
+        println!("status {:?}", w.status.lock().unwrap().line);
+        println!("reported {:?}", crate::dirs::config_dir().map(|d| std::fs::read_to_string(d.join("replays_reported.txt"))));
+    }
+
     /// Against a running server, as above, with `LIVEREPLAY_KEPT_SECS=1` and `LIVEREPLAY_TEST_REPLAY`
     /// (a finished replay): the game keeps only `temp.wotreplay` (replays setting "Last"), so the
     /// finished battle is uploaded from a copy of it once it stops growing, onto its live entry.
