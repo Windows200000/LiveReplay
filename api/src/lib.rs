@@ -223,6 +223,10 @@ pub struct BattleInfo {
     /// In lists: everyone who uploaded this battle (one entry per battle; empty = only `player`).
     #[serde(default)]
     pub uploaders: Vec<String>,
+    /// The result numbers (outcome, damage, stats) are estimated from the recording (the game's
+    /// battle results never came, e.g. it saves no replays); real results replace them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub estimated: bool,
     /// The recording stopped before the battle ended (game crash, disconnect, app closed).
     #[serde(default)]
     pub interrupted: bool,

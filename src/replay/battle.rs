@@ -1290,6 +1290,44 @@ pub fn vehicle_info_records(gd: &GameData, d: &[u8], known_ids: &[i32]) -> Vec<(
 
 /// The circle radius isn't in the client data: when the invader count of a base goes from 0 to
 /// 1, the closest capturing tank has just crossed the edge.
+impl Battle {
+    /// The recording player's results as far as the recording shows them, for a battle whose
+    /// results never came: (damage dealt, outcome 1 win / 0 loss / 2 draw, the other numbers in
+    /// `STAT_KEYS` order, -1 = not in the recording: assisted, blocked, spotted, XP, credits).
+    /// Damage and kills count enemies only; hits are shots that hit an enemy, pens the hits that
+    /// did damage; lifetime from the battle's start to death or its end.
+    pub fn estimate_own_results(&self) -> Option<(i64, Option<u8>, Vec<i64>)> {
+        let me = self.recorder_vehicle?;
+        let my_team = self.vehicles.get(&me)?.team;
+        let enemy = |id: i32| self.vehicles.get(&id).is_some_and(|v| v.team != my_team);
+        let (mut damage, mut received, mut pens) = (0i64, 0i64, 0i64);
+        let mut killed = std::collections::BTreeSet::new();
+        for e in &self.events {
+            match e.kind {
+                EventKind::Damage { attacker, target, amount } if attacker == me && enemy(target) => {
+                    damage += amount as i64;
+                    pens += 1;
+                }
+                EventKind::Damage { target, amount, .. } if target == me => received += amount as i64,
+                EventKind::Kill { killer, victim } if killer == me && enemy(victim) => {
+                    killed.insert(victim);
+                }
+                _ => {}
+            }
+        }
+        let mine = self.shots.iter().filter(|s| s.shooter == me);
+        let shots = mine.clone().count() as i64;
+        let hits = mine.filter(|s| s.hit.is_some_and(enemy)).count() as i64;
+        let start = self.periods.iter().find(|p| p.1 == Period::Battle).map(|p| p.0).unwrap_or(0.0);
+        let end = self.periods.iter().find(|p| p.1 == Period::AfterBattle).map(|p| p.0).unwrap_or(self.duration);
+        let gone = self.vehicles.get(&me).and_then(|v| v.death_time).unwrap_or(end).min(end);
+        let lifetime = (gone - start).max(0.0) as i64;
+        let outcome = self.winner_team.map(|w| if w == 0 { 2 } else { u8::from(w == my_team) });
+        let stats = vec![-1, -1, killed.len() as i64, -1, shots, hits, pens, -1, -1, received, lifetime];
+        Some((damage, outcome, stats))
+    }
+}
+
 fn estimate_capture_radius(b: &Battle) -> Option<f32> {
     let mut est = Vec::new();
     let mut prev: HashMap<(u8, u8), u8> = HashMap::new();

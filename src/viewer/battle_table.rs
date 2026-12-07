@@ -25,6 +25,10 @@ pub trait BattleRow {
     fn stats(&self) -> &[i64];
     fn server(&self) -> &str;
     fn version(&self) -> &str;
+    /// The result numbers are estimated from the recording (shown with "~").
+    fn estimated(&self) -> bool {
+        false
+    }
 }
 
 /// A battle on the website: the names are everyone who uploaded it.
@@ -66,6 +70,9 @@ impl BattleRow for livereplay_api::BattleInfo {
     }
     fn version(&self) -> &str {
         &self.version
+    }
+    fn estimated(&self) -> bool {
+        self.estimated
     }
 }
 
@@ -199,17 +206,23 @@ pub fn cell(r: &impl BattleRow, col: usize) -> String {
         2 => r.map().to_string(),
         3 => r.mode().into_owned(),
         DATE => r.date().to_string(),
-        RESULT => match r.outcome() {
-            Some(1) => "Win".into(),
-            Some(2) => "Draw".into(),
-            Some(_) => "Loss".into(),
-            None => "-".into(),
-        },
-        c if is_num(c) => match num(r, c) {
-            v if v < 0 => "-".into(),
-            v if c == LIFETIME => format!("{}:{:02}", v / 60, v % 60),
-            v => v.to_string(),
-        },
+        RESULT => {
+            let s = match r.outcome() {
+                Some(1) => "Win",
+                Some(2) => "Draw",
+                Some(_) => "Loss",
+                None => return "-".into(),
+            };
+            format!("{}{s}", if r.estimated() { "~" } else { "" })
+        }
+        c if is_num(c) => {
+            let s = match num(r, c) {
+                v if v < 0 => return "-".into(),
+                v if c == LIFETIME => format!("{}:{:02}", v / 60, v % 60),
+                v => v.to_string(),
+            };
+            format!("{}{s}", if r.estimated() { "~" } else { "" })
+        }
         18 => r.server().to_string(),
         _ => r.version().to_string(),
     }
@@ -1002,6 +1015,10 @@ mod tests {
         // Unknown is "-", never 0.
         assert_eq!((cell(&rows[1], 5), cell(&rows[1], 6), cell(&rows[1], 7)), ("-".into(), "-".into(), "-".into()));
         assert_eq!((cell(&rows[0], 5), cell(&rows[0], 7), cell(&rows[0], 8), cell(&rows[0], 17)), ("Win".into(), "300".into(), "-".into(), "5:05".into()));
+        // Estimated from the recording: "~" before what is known, unknown stays "-".
+        let mut est = rows[0].clone();
+        est.estimated = true;
+        assert_eq!((cell(&est, 5), cell(&est, 7), cell(&est, 8), cell(&est, 17)), ("~Win".into(), "~300".into(), "-".into(), "~5:05".into()));
         sort(&mut rows, (DATE, true));
         assert_eq!(rows[0].date, "02.02.2026 10:00:00");
         sort(&mut rows, (6, true));

@@ -1470,6 +1470,7 @@ fn route(app: &App, rq: &mut Request, v: Visitor) -> Reply {
             }
             if let Some(d) = query(q, "damage").and_then(|d| d.parse::<i64>().ok()) {
                 Arc::make_mut(&mut s.info).damage = d.clamp(-1, 1_000_000);
+                Arc::make_mut(&mut s.info).estimated = query(q, "estimated").is_some();
             }
             if let Some(o) = query(q, "outcome") {
                 Arc::make_mut(&mut s.info).outcome = o.parse::<u8>().ok().filter(|o| *o <= 2);
@@ -1975,6 +1976,7 @@ fn new_battle(app: &App, rq: &mut Request, v: Visitor) -> Reply {
         replay_size: 0,
         uploaders: Vec::new(),
         interrupted: false,
+        estimated: false,
     };
     // Another player's upload of the same battle: the same arenaUniqueID (also while live);
     // for uploads without it, same realm, map and day and shared tanks (finished battles only).
@@ -2085,6 +2087,8 @@ fn frames(app: &App, rq: &mut Request, v: Visitor, id: &str, q: &str) -> Reply {
     }
     if let Some(d) = query(q, "damage").and_then(|d| d.parse::<i64>().ok()) {
         Arc::make_mut(&mut s.info).damage = d.clamp(-1, 1_000_000);
+        // Results sent: estimated from the recording, or the game's own.
+        Arc::make_mut(&mut s.info).estimated = query(q, "estimated").is_some();
     }
     if let Some(o) = query(q, "outcome") {
         Arc::make_mut(&mut s.info).outcome = o.parse::<u8>().ok().filter(|o| *o <= 2);

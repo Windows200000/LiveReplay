@@ -401,6 +401,8 @@ struct LiveUpload {
     me: i32,
     /// A copy of the finished `temp.wotreplay` was uploaded (the game keeps no other).
     kept: bool,
+    /// The results estimated from the recording so far (sent if no replay and no results come).
+    estimate: Option<(i64, Option<u8>, Vec<i64>)>,
 }
 
 struct Worker {
@@ -651,7 +653,12 @@ impl Worker {
         let version = summary.as_ref().map(|e| e.version.clone()).unwrap_or_default();
         self.ensure_assets(&engine, &battle.map, &version)?;
         let mut q = String::from("reset=1&finish=1");
-        q += &result_query(summary.as_ref());
+        // No battle results (yet): estimated from the recording until the game's come.
+        let no_results = battle.vehicles.values().all(|v| v.final_stats.is_none()) && summary.as_ref().is_none_or(|e| e.outcome.is_none());
+        match battle.estimate_own_results().filter(|_| no_results) {
+            Some(est) => q += &estimate_query(est),
+            None => q += &result_query(summary.as_ref()),
+        }
         if interrupted {
             q += "&interrupted=1";
         }
@@ -818,7 +825,7 @@ impl Worker {
                     self.finish_previous();
                     self.report_replay_saving();
                     let (ids, me) = (battle.vehicles.keys().copied().collect(), battle.recorder_vehicle.unwrap_or(0));
-                    self.current = Some(LiveUpload { id: None, key, sent_until: 0.0, last_len: 0, started: SystemTime::now(), ended: None, changed: Instant::now(), interrupted: false, finished: false, ids, me, kept: false });
+                    self.current = Some(LiveUpload { id: None, key, sent_until: 0.0, last_len: 0, started: SystemTime::now(), ended: None, changed: Instant::now(), interrupted: false, finished: false, ids, me, kept: false, estimate: None });
                     set_marker(SystemTime::now());
                 }
                 if self.current.as_ref().unwrap().id.is_none() {
@@ -848,6 +855,7 @@ impl Worker {
                     }
                 }
                 let c = self.current.as_mut().unwrap();
+                c.estimate = battle.estimate_own_results();
                 if c.finished {
                     // Over: the full replay follows when the game writes it.
                     c.last_len = len;
@@ -1075,6 +1083,10 @@ impl Worker {
         let Some(c) = self.current.take() else { return };
         let Some(id) = c.id else { return };
         let _ = post_bytes(&self.cfg.upload_key, &format!("/api/battles/{id}/frames?finish=1"), &[]);
+        // Until then: the results as far as the recording shows them.
+        if let Some(est) = c.estimate.clone().filter(|_| !self.pending.iter().any(|p| p.id == id)) {
+            let _ = post_bytes(&self.cfg.upload_key, &format!("/api/battles/{id}/results?{}", estimate_query(est).trim_start_matches('&')), &[]);
+        }
         if c.me != 0 && !c.ids.is_empty() && !self.pending.iter().any(|p| p.id == id) {
             self.pending.push(Pending { path: PathBuf::new(), id, ids: c.ids, interrupted: false, since: now_secs(), me: c.me });
             save_pending(&self.pending);
@@ -1164,6 +1176,12 @@ fn file_name(p: &Path) -> String {
     p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// Results estimated from the recording, for the frames or results upload (marked `estimated`).
+fn estimate_query((damage, outcome, stats): (i64, Option<u8>, Vec<i64>)) -> String {
+    let e = super::library::ReplayEntry { damage, outcome, stats, ..Default::default() };
+    format!("{}&estimated=1", result_query(Some(&e)))
+}
+
 /// The uploader's results for the frames upload (`&damage=..&outcome=..&stats=..`). Unknown stays
 /// unknown (-1 / no outcome, shown as "-") until the game has the results of a battle that was left
 /// early or interrupted.
@@ -1227,6 +1245,22 @@ mod tests {
         delete_battle(&a, &info.id).unwrap();
         assert!(my_battles(&a).unwrap().is_empty());
         assert!(server_contact().is_ok());
+    }
+
+    /// The results estimated from a recording next to the game's own (`LIVEREPLAY_TEST_REPLAYS`:
+    /// replays with results, separated by `;`): printed side by side.
+    #[test]
+    #[ignore]
+    fn estimate_vs_real_results() {
+        let engine = get_engine(None, &Config::load().game_dir).unwrap();
+        for p in std::env::var("LIVEREPLAY_TEST_REPLAYS").unwrap().split(';').filter(|p| !p.is_empty()) {
+            let b = Battle::load(Path::new(p), &engine.game, &engine.defs).unwrap();
+            let est = b.estimate_own_results();
+            let real = super::super::library::summarize(Path::new(p), Some(&engine.game)).map(|e| (e.damage, e.outcome, e.stats));
+            println!("{}
+  est  {:?}
+  real {:?}", Path::new(p).file_name().unwrap().to_string_lossy(), est, real);
+        }
     }
 
     /// This PC's real settings against the server: the replay setting is reported (and remembered).

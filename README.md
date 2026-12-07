@@ -163,6 +163,16 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   minimap). If something is still missing: where on the map (screenshot) and in which battle.
 
 ### Done
+- R54 (user): results for players who don't save replays: if the game never writes them, estimate them from the
+  recording, shown with "~". Status: done: the real results still come when they can (the game's battle results
+  cache, independent of the replay setting, read by the app for up to a day). Until then, and when they never come,
+  the app sends the results as far as the recording shows them, marked as estimated: win/loss (the battle's end, if
+  recorded), damage dealt and kills (enemies only), shots, hits (shots that hit an enemy), pens (hits that did
+  damage), damage received, lifetime; assisted, blocked, spotted, XP and credits stay unknown ("-"). Sent with the
+  kept copy (R52) or, without any replay, when the live battle closes. The server keeps the mark until real results
+  replace it; the replay list (app and website) shows those numbers with "~" (e.g. "~Win", "~1842"). Checked on 7
+  of this PC's replays against the game's results: win/loss, kills, shots, damage received exact, damage exact in 6
+  (one 2198 vs 2354: fire / ramming isn't in the recording), hits and pens within 1-3, lifetime within 1 s.
 - R53 (user): a missing replay felt wrong: the app should find out how the game saves replays (its settings) and
   log that, else ask where the replays are (none saved, another folder, ...) without moving where the battle being
   played is read from; the decision is logged on the server. Status: done: the app reads the game's own setting
