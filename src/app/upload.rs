@@ -20,9 +20,19 @@ const LIVE_EVERY: Duration = Duration::from_secs(2);
 const LIVE_OVERLAP: f32 = 2.0;
 /// After a live battle the game writes the final replay; wait this long for it.
 const FINAL_WAIT: Duration = Duration::from_secs(120);
+/// A finished battle's `temp.wotreplay` still there and not growing for this long: the game
+/// keeps no other replay of it (replays setting "Last"); a copy is uploaded.
+const KEPT_AFTER: Duration = Duration::from_secs(20);
+/// Copies of `temp.wotreplay` are kept this long (results are added within a day).
+const KEPT_DAYS: u64 = 3;
 /// `temp.wotreplay` not growing for this long: the battle was interrupted (game crash,
 /// disconnect); what was recorded is uploaded as such.
 const INTERRUPTED_AFTER: Duration = Duration::from_secs(300);
+
+/// `KEPT_AFTER`, shorter for tests (`LIVEREPLAY_KEPT_SECS`).
+fn kept_after() -> Duration {
+    std::env::var("LIVEREPLAY_KEPT_SECS").ok().and_then(|s| s.parse().ok()).map(Duration::from_secs).unwrap_or(KEPT_AFTER)
+}
 
 /// `INTERRUPTED_AFTER`, shorter for tests (`LIVEREPLAY_INTERRUPTED_SECS`).
 fn interrupted_after() -> Duration {
@@ -31,7 +41,8 @@ fn interrupted_after() -> Duration {
 /// Uploads without battle results are sent again once the game's results show up, for this long.
 const RESULTS_WAIT_SECS: u64 = 24 * 3600;
 
-/// An uploaded battle still without results.
+/// An uploaded battle still without results. With no `path`: a live battle whose finished replay
+/// never came (only its results are sent, from the game's cache; `me` = the player's vehicle id).
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct Pending {
     path: PathBuf,
@@ -39,6 +50,14 @@ struct Pending {
     ids: Vec<i32>,
     interrupted: bool,
     since: u64,
+    #[serde(default)]
+    me: i32,
+}
+
+impl Pending {
+    fn results_only(&self) -> bool {
+        self.path.as_os_str().is_empty()
+    }
 }
 
 fn now_secs() -> u64 {
@@ -374,6 +393,11 @@ struct LiveUpload {
     interrupted: bool,
     /// The battle is over and the server was told (no longer live there).
     finished: bool,
+    /// Vehicle ids of the battle and the player's (its results in the game's cache).
+    ids: Vec<i32>,
+    me: i32,
+    /// A copy of the finished `temp.wotreplay` was uploaded (the game keeps no other).
+    kept: bool,
 }
 
 struct Worker {
@@ -635,7 +659,7 @@ impl Worker {
         // No battle results yet (left early, interrupted): sent again once the game has them.
         self.pending.retain(|p| p.id != id);
         if battle.vehicles.values().all(|v| v.final_stats.is_none()) {
-            self.pending.push(Pending { path: path.to_path_buf(), id: id.clone(), ids: battle.vehicles.keys().copied().collect(), interrupted, since: now_secs() });
+            self.pending.push(Pending { path: path.to_path_buf(), id: id.clone(), ids: battle.vehicles.keys().copied().collect(), interrupted, since: now_secs(), me: battle.recorder_vehicle.unwrap_or(0) });
         }
         save_pending(&self.pending);
         // 3D data for the web viewer (after the battle only: building it is heavy).
@@ -764,8 +788,16 @@ impl Worker {
         match std::fs::metadata(&temp).ok().map(|m| m.len()).filter(|&l| l > 0) {
             Some(len) => {
                 if let Some(c) = self.current.as_mut().filter(|c| c.last_len == len && c.ended.is_none()) {
+                    // Over and no longer growing, but still there: the game keeps only this file
+                    // (replays setting "Last"), no finished replay will come. A copy of it is the
+                    // finished battle (a finished replay that still comes replaces it).
+                    if c.finished && !c.kept && c.changed.elapsed() > kept_after() {
+                        c.kept = true;
+                        let id = c.id.clone();
+                        return self.upload_kept(&temp, id);
+                    }
                     // Not growing any more: the game crashed or lost the connection.
-                    if !c.interrupted && c.changed.elapsed() > interrupted_after() {
+                    if !c.kept && !c.interrupted && c.changed.elapsed() > interrupted_after() {
                         c.interrupted = true;
                         let id = c.id.clone();
                         return self.upload_interrupted(&temp, id);
@@ -777,7 +809,8 @@ impl Worker {
                 let key = (battle.map.clone(), battle.recorder_vehicle.unwrap_or(0));
                 if self.current.as_ref().map_or(true, |c| c.key != key || len < c.last_len) {
                     self.finish_previous();
-                    self.current = Some(LiveUpload { id: None, key, sent_until: 0.0, last_len: 0, started: SystemTime::now(), ended: None, changed: Instant::now(), interrupted: false, finished: false });
+                    let (ids, me) = (battle.vehicles.keys().copied().collect(), battle.recorder_vehicle.unwrap_or(0));
+                    self.current = Some(LiveUpload { id: None, key, sent_until: 0.0, last_len: 0, started: SystemTime::now(), ended: None, changed: Instant::now(), interrupted: false, finished: false, ids, me, kept: false });
                     set_marker(SystemTime::now());
                 }
                 if self.current.as_ref().unwrap().id.is_none() {
@@ -862,6 +895,28 @@ impl Worker {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// The game keeps only `temp.wotreplay` (and overwrites it with the next battle): upload a
+    /// copy of the finished battle; its results follow from the game's cache.
+    fn upload_kept(&mut self, temp: &Path, id: Option<String>) -> Result<(), String> {
+        let dir = interrupted_dir().ok_or("no app folder")?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        // Old copies: their results were added (or never came) long ago.
+        let t = SystemTime::now();
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|m| t.duration_since(m).ok()).is_some_and(|a| a.as_secs() > KEPT_DAYS * 86400);
+            if old && e.file_name().to_string_lossy().starts_with("battle_") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        let copy = dir.join(format!("battle_{}.wotreplay", now_secs()));
+        std::fs::copy(temp, &copy).map_err(|e| e.to_string())?;
+        self.say("Uploading the finished battle (the game keeps no replay of it: a copy was made)");
+        self.upload_replay_as(&copy, id, false)?;
+        clear_marker();
+        self.say("Battle uploaded");
         Ok(())
     }
 
@@ -967,20 +1022,37 @@ impl Worker {
     /// the battle, also when it was left early), send the battle again with them.
     fn retry_pending(&mut self) {
         let t = now_secs();
-        self.pending.retain(|p| t.saturating_sub(p.since) < RESULTS_WAIT_SECS && p.path.exists());
+        self.pending.retain(|p| t.saturating_sub(p.since) < RESULTS_WAIT_SECS && (p.results_only() || p.path.exists()));
         let ready: Vec<Pending> = self.pending.iter().filter(|p| crate::replay::cached_results::results_for(&p.ids).is_some()).cloned().collect();
         for p in ready {
-            if self.upload_replay_as(&p.path, Some(p.id.clone()), p.interrupted).is_ok() {
+            if p.results_only() {
+                // Only the result numbers (no replay here to send).
+                let Some((damage, outcome, stats)) = super::library::cached_own_stats(&p.ids, p.me) else {
+                    self.pending.retain(|q| q.id != p.id);
+                    continue;
+                };
+                let e = super::library::ReplayEntry { damage, outcome, stats, ..Default::default() };
+                let q = format!("/api/battles/{}/results?{}", p.id, result_query(Some(&e)).trim_start_matches('&'));
+                if post_bytes(&self.cfg.upload_key, &q, &[]).is_ok() {
+                    self.pending.retain(|q| q.id != p.id);
+                    self.say("Battle results added to a live battle");
+                }
+            } else if self.upload_replay_as(&p.path, Some(p.id.clone()), p.interrupted).is_ok() {
                 self.say("Battle results added to an uploaded battle");
             }
         }
         save_pending(&self.pending);
     }
 
-    /// Mark the current live upload finished as it is (no final replay came).
+    /// Mark the current live upload finished as it is (no final replay came: the game saves none,
+    /// or the next battle started first). Its results are sent once the game's cache has them.
     fn finish_previous(&mut self) {
-        if let Some(id) = self.current.take().and_then(|c| c.id) {
-            let _ = post_bytes(&self.cfg.upload_key, &format!("/api/battles/{id}/frames?finish=1"), &[]);
+        let Some(c) = self.current.take() else { return };
+        let Some(id) = c.id else { return };
+        let _ = post_bytes(&self.cfg.upload_key, &format!("/api/battles/{id}/frames?finish=1"), &[]);
+        if c.me != 0 && !c.ids.is_empty() && !self.pending.iter().any(|p| p.id == id) {
+            self.pending.push(Pending { path: PathBuf::new(), id, ids: c.ids, interrupted: false, since: now_secs(), me: c.me });
+            save_pending(&self.pending);
         }
     }
 }
@@ -1114,6 +1186,47 @@ mod tests {
         delete_battle(&a, &info.id).unwrap();
         assert!(my_battles(&a).unwrap().is_empty());
         assert!(server_contact().is_ok());
+    }
+
+    /// Against a running server, as above, with `LIVEREPLAY_KEPT_SECS=1` and `LIVEREPLAY_TEST_REPLAY`
+    /// (a finished replay): the game keeps only `temp.wotreplay` (replays setting "Last"), so the
+    /// finished battle is uploaded from a copy of it once it stops growing, onto its live entry.
+    #[test]
+    #[ignore]
+    fn last_replay_only_is_uploaded() {
+        let src = PathBuf::from(std::env::var("LIVEREPLAY_TEST_REPLAY").expect("LIVEREPLAY_TEST_REPLAY"));
+        let dir = std::env::temp_dir().join(format!("lr_last_{}", now_secs()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&src, dir.join("temp.wotreplay")).unwrap();
+        let key = "k".repeat(40);
+        let mut w = Worker {
+            cfg: Config { upload_key: key.clone(), upload_consent: true, replays_dir: dir.to_string_lossy().into_owned(), ..Default::default() },
+            status: Default::default(),
+            live: Default::default(),
+            checked: HashSet::new(),
+            votes: HashMap::new(),
+            current: None,
+            last_archive: Instant::now(),
+            pending: Vec::new(),
+        };
+        // Live: the recording is already over, so the entry is finished right away.
+        w.live_tick().unwrap();
+        let c = w.current.as_ref().expect("live upload");
+        assert!(c.finished && !c.kept);
+        let id = c.id.clone().unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        // Unchanged since: the copy is uploaded as the finished battle, onto the same entry.
+        w.live_tick().unwrap();
+        assert!(w.current.as_ref().unwrap().kept);
+        let mine = my_battles(&key).unwrap();
+        let b = mine.iter().find(|b| b.id == id).expect("same entry");
+        assert!(b.replay_size > 0, "the replay was uploaded");
+        assert_eq!(mine.len(), 1, "no second entry");
+        // Still there next time: nothing more is uploaded.
+        w.live_tick().unwrap();
+        assert_eq!(my_battles(&key).unwrap().len(), 1);
+        delete_battle(&key, &id).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

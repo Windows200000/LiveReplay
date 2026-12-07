@@ -39,6 +39,16 @@ pub use crate::net::api::STAT_KEYS;
 
 /// What the battle results say about the recording player, from either source (the replay's own
 /// results block or the game's cached results): (damage, outcome, the other numbers).
+/// The player's results from the game's cached battle results (it writes them a while after a
+/// battle, also one that was left early): the battle by its vehicle ids, the player by theirs.
+pub fn cached_own_stats(ids: &[i32], me: i32) -> Option<(i64, Option<u8>, Vec<i64>)> {
+    let cached = crate::replay::cached_results::results_for(ids)?;
+    let mine = cached.get(0)?.get("vehicles")?.get(me.to_string())?.get(0)?.clone();
+    // Cached battles have no `personal` block: the player's own entry is wrapped as one.
+    let wrapped = serde_json::json!([{ "common": cached.get(0)?.get("common").cloned().unwrap_or_default(), "personal": { "me": mine } }]);
+    own_stats(&wrapped)
+}
+
 pub fn own_stats(results: &serde_json::Value) -> Option<(i64, Option<u8>, Vec<i64>)> {
     let first = results.get(0)?;
     let common = first.get("common");
@@ -255,11 +265,7 @@ pub fn summarize(path: &Path, game: Option<&GameData>) -> Option<ReplayEntry> {
         let vehicles = info.get("vehicles")?.as_object()?;
         let ids: Vec<i32> = vehicles.keys().filter_map(|k| k.parse().ok()).collect();
         let me = vehicles.iter().find(|(_, v)| v.get("name").and_then(|n| n.as_str()) == Some(player_name.as_str()))?.0;
-        let cached = crate::replay::cached_results::results_for(&ids)?;
-        let mine = cached.get(0)?.get("vehicles")?.get(me)?.get(0)?.clone();
-        // Cached battles have no `personal` block: the player's own entry is wrapped as one.
-        let wrapped = serde_json::json!([{ "common": cached.get(0)?.get("common").cloned().unwrap_or_default(), "personal": { "me": mine } }]);
-        own_stats(&wrapped)
+        cached_own_stats(&ids, me.parse().ok()?)
     });
     let (damage, outcome, stats) = match own {
         Some((d, o, s)) => (Some(d), o, s),

@@ -163,6 +163,17 @@ Every request gets the next number (R1, R2, ...), stays here until done, then mo
   minimap). If something is still missing: where on the map (screenshot) and in which battle.
 
 ### Done
+- R52 (user): ZyneasAndFerb's uploads never have a result or stats. Status: done: all 28 of their battles were
+  live uploads whose finished replay never followed (1 got a replay, without results), and their team lists had only
+  their own team. This fits the game's replays setting "Last": the game then keeps only `temp.wotreplay` and writes
+  no finished replay, which is what the app waited for (it only uploaded the left-over file after 5 minutes, which
+  the next battle usually overwrote first). Now, once the recording shows the battle is over and `temp.wotreplay`
+  stops growing (20 s) while still there, the app uploads a copy of it as the finished battle onto its live entry
+  (a finished replay that still comes replaces it; copies are kept 3 days), and its results follow from the game's
+  cache. A live battle that ends without any replay also waits up to a day for the cache and then sends its result
+  numbers (win/loss, damage, stats). Their earlier battles stay without results (the game overwrote their
+  recordings). Checked against a local server (test `last_replay_only_is_uploaded`): a finished `temp.wotreplay`
+  that stays is uploaded once, onto the same entry, with its replay.
 - R51 (user): in the win-rate analysis, Teammates and the tank stats include the player themself (the chosen
   player is counted like everyone else); "Enemy tanks" becomes "All tanks"; a clan can be chosen instead of a
   player. Status: done: Teammates lists every player of the team, the chosen one included; "All tanks" lists every
