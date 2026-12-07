@@ -133,6 +133,10 @@ impl Default for App {
             let _ = desktop::set_autostart(true);
         }
         let uploader = Uploader::start(cfg.clone());
+        // For trying out the question where the replays are (`LIVEREPLAY_ASK_REPLAYS=1`).
+        if std::env::var_os("LIVEREPLAY_ASK_REPLAYS").is_some() {
+            uploader.status.lock().unwrap().ask_replays = true;
+        }
         let shown_columns = cfg.replay_columns.clone();
         Self {
             updater: {
@@ -881,13 +885,17 @@ impl App {
         }
         let Some(mut folder) = self.replays_ask.take() else { return };
         let mut answer: Option<Config> = None;
-        let mut open = true;
-        egui::Window::new("Where are your replays?").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        // No close button: one of the answers is picked.
+        egui::Window::new("Finished replays not found").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.set_max_width(460.0);
-            ui.label(format!("LiveReplay found no replay of your last battle in {}.", self.cfg.finished_dir().display()));
+            let setting = match super::game_prefs::replay_saving() {
+                super::game_prefs::ReplaySaving::Unknown => "LiveReplay could not read whether the game saves replays".to_string(),
+                _ => "The game is set to save every battle's replay (its setting \"Battle replays\")".to_string(),
+            };
+            ui.label(format!("{setting}, but no replay of your last battle was found in {}.", self.cfg.finished_dir().display()));
             ui.label(RichText::new("Your battles were uploaded live; with the replay they also get their result and the whole enemy team.").small().color(Color32::from_gray(160)));
             ui.add_space(6.0);
-            if ui.button("The game saves no replays (only the last one, or none)").on_hover_text("LiveReplay then keeps a copy of each finished battle itself. To get replays from the game: its settings, \"Battle replays\": all.").clicked() {
+            if ui.button("I don't save replays").on_hover_text("LiveReplay then keeps a copy of each finished battle itself. To get replays from the game: its settings, \"Battle replays\": all.").clicked() {
                 answer = Some(Config { replays_saving: "none".into(), ..self.cfg.clone() });
             }
             ui.add_space(4.0);
@@ -912,8 +920,7 @@ impl App {
                     self.apply_settings(new);
                 }
             }
-            None if open => self.replays_ask = Some(folder),
-            None => {}
+            None => self.replays_ask = Some(folder),
         }
     }
 
